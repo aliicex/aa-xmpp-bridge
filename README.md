@@ -1,2 +1,247 @@
-# aa-xmpp-bridge
-Unified self-hosted AAISP Voice &amp; SMS gateway for Cheogram on Proxmox VE. Combines a sidecar Prosody server, coturn STUN/TURN relay, cheogram-sip (Asterisk), and an XMPP/webhook SMS bridge in a single LXC container for seamless calling and texting from one contact.
+# AAISP Voice & SMS to XMPP Bridge (`aa-xmpp-bridge`)
+
+A Proxmox VE [`community-scripts`](https://github.com/community-scripts)-compatible LXC installer that deploys a self-hosted **multi-line XMPP/Jingle-to-SIP voice and SMS gateway** for **Andrews & Arnold (AAISP)** VoIP lines.
+
+By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN relay, **[`cheogram-sip`](https://singpolyma.net)** (Asterisk Jingle-to-SIP bridge), an asynchronous Python SMS bridge (`slixmpp`, `aiohttp`, `phonenumbers`), and **`cloudflared`** inside a single Debian 13 LXC container, each UK contact gets a **single unified chat thread** in **Cheogram** (for example, `+447700900000@personal.sip.example.co.uk` or `+442079460000@personal.sip.example.co.uk`). You can send and receive SMS messages as well as make and receive native phone calls inside the exact same conversation, without migrating your primary XMPP account or keeping a separate SIP app installed.
+
+---
+
+## How It Works
+
+```text
+┌───────────────────┐   Jingle & XMPP Chat    ┌───────────────────────────────────────────────┐
+│  Android Phone    │ ◄─────────────────────► │  Your Primary XMPP Server                     │
+│  (Cheogram App)   │   (via coturn TURN)     │  (hosts TARGET_USER_JID)                      │
+└───────────────────┘                         └───────────────────────┬───────────────────────┘
+                                                                      │ XMPP Federation (s2s:5269)
+                                                                      ▼
+┌───────────────────┐   SIP / RTP (UDP)       ┌───────────────────────────────────────────────┐
+│  AAISP VoIP       │ ◄─────────────────────► │  Proxmox LXC (aa-xmpp-bridge)                 │
+│  voiceless.aa.    │                         │  • Prosody (<alias>.<SIP_DOMAIN>)             │
+│  net.uk           │                         │    └─ mod_unified_pstn (routes voice & SMS)    │
+└───────────────────┘                         │  • cheogram-sip-<alias> (1 container/line)    │
+                                              │  • coturn (STUN/TURN media relay)             │
+┌───────────────────┐   HTTPS API & Webhook   │  • sms-xmpp-bridge (Python XMPP component)    │
+│  AAISP SMS API    │ ◄─────────────────────► │  • cloudflared (inbound SMS tunnel)           │
+│  sms.aa.net.uk    │   (via Cloudflare)      └───────────────────────────────────────────────┘
+└───────────────────┘
+```
+
+* **Keep your existing XMPP identity:** Stay logged into Cheogram with your current XMPP account (`TARGET_USER_JID`). Prosody runs purely as a federated gateway domain.
+* **Unified SMS and voice threads:** Prosody's `mod_unified_pstn` module routes Jingle call signalling to `cheogram-sip` and text messages to the local `sms-<alias>.<SIP_DOMAIN>` component, presenting both under a single contact JID (`+44...@<alias>.<SIP_DOMAIN>`).
+* **Multi-line support:** Each configured line (`personal`, `work`, etc.) registers as its own XMPP gateway (`<alias>.<SIP_DOMAIN>`) and appears as a separate selectable Calling Account in Android's native dialer.
+* **Built-in NAT traversal:** `coturn` is automatically configured and advertised via XEP-0215 (`external_services`) so two-way audio works reliably across 4G/5G carrier NATs.
+* **Spending and premium-rate controls:** Before sending an SMS, the bridge previews the sending line, destination number, number of SMS parts and estimated cost (3.6p per part), warns about Unicode and emoji encoding, converts supported smart punctuation to GSM-7, accepts valid UK numbers (`01`, `02`, `03`, `07`, `080`, `084`, `087`) while blocking non-UK and `09` premium-rate numbers, limits messages to four parts and caps sending at 30 SMS per hour.
+* **Security:** Secrets are stored in a root-only environment file (`/etc/aa-xmpp-bridge/secrets.env`). Webhook tokens are checked in constant time, presence subscriptions and commands are restricted to `TARGET_USER_JID`, and OMEMO-encrypted stanzas receive a plain-text warning.
+
+---
+
+## Prerequisites
+
+### 1. AAISP VoIP and SMS Credentials
+From your [AAISP Control Pages](https://control.aa.net.uk/), retrieve the credentials for each VoIP line you want to connect:
+* **SIP Host:** `voiceless.aa.net.uk`
+* **User / Number:** Your number in `+44...` format (for example, `+441344400999` or `+447700900000`)
+* **Password:** Your VoIP line password (ensure an outgoing SMS password is enabled on the line's control page; if your SIP and SMS passwords match, a single `AA_LINE_<N>_PASSWORD` covers both)
+
+### 2. DNS Records
+Choose a base subdomain for your gateway (for example, `sip.example.co.uk`) and create the following DNS records pointing to your public IPv4 (and optional IPv6) address:
+
+| Type | Name | Value / Target | Purpose |
+| :--- | :--- | :--- | :--- |
+| `A` | `sip.example.co.uk` | `<Your Public IPv4>` | Primary gateway host |
+| `CNAME` | `*.sip.example.co.uk` | `sip.example.co.uk` | Covers `<alias>.*`, `asterisk-<alias>.*`, and `turn.*` |
+| `SRV` | `_xmpp-server._tcp.personal.sip.example.co.uk` | `0 5 5269 sip.example.co.uk.` | XMPP federation for Line 1 (`personal`) |
+| `SRV` | `_xmpp-server._tcp.asterisk-personal.sip.example.co.uk` | `0 5 5269 sip.example.co.uk.` | Jingle media federation for Line 1 (`personal`) |
+| `SRV` | `_xmpp-server._tcp.work.sip.example.co.uk` | `0 5 5269 sip.example.co.uk.` | XMPP federation for Line 2 (`work`, if used) |
+| `SRV` | `_xmpp-server._tcp.asterisk-work.sip.example.co.uk` | `0 5 5269 sip.example.co.uk.` | Jingle media federation for Line 2 (`work`, if used) |
+
+*(Note: Ensure Cloudflare proxy / "orange cloud" is **disabled / DNS-only** on the `A` and `CNAME` records. Cloudflare's HTTP proxy will block XMPP `5269` and UDP voice traffic.)*
+
+### 3. Router Port Forwarding
+Forward the following ports from your router to the Proxmox LXC container's LAN IP:
+
+| Port(s) | Protocol | Service |
+| :--- | :--- | :--- |
+| `5269` | TCP | Prosody XMPP server-to-server (s2s) federation |
+| `3478` | TCP & UDP | `coturn` STUN / TURN |
+| `5349` | TCP | `coturn` TURNS (TLS) |
+| `10000–15000` | UDP | RTP / SRTP real-time voice audio media |
+| `80` | TCP | Let's Encrypt HTTP-01 challenge *(not needed if using `CF_DNS_API_TOKEN`)* |
+
+### 4. Cloudflare Tunnel (for Inbound SMS Webhooks)
+Because `cloudflared` runs inside the container and binds the SMS webhook to `127.0.0.1:8080`, you do not need to expose port `8080` on your router:
+1. Sign in to the [Cloudflare Zero Trust Dashboard](https://dash.cloudflare.com/) and go to **Networks** > **Tunnels**.
+2. Select **Create a tunnel**, choose **Cloudflared** and name it (for example, `aa-xmpp-bridge`).
+3. Copy the connector token shown on the installation page to enter during the Proxmox LXC setup.
+4. Add a **Published application** route:
+   * **Subdomain:** `sms`
+   * **Domain:** `example.co.uk`
+   * **Path:** `webhook` (recommended, so only `/webhook` is routed to the container)
+   * **Service type:** `HTTP`
+   * **URL:** `http://127.0.0.1:8080`
+
+Do not place a Cloudflare Access login policy in front of `https://example.co.uk`, as AAISP's automated webhook requests cannot complete interactive authentication.
+
+---
+
+## Installation (Proxmox VE)
+
+Run the following command in your **Proxmox VE host shell** to create and provision the Debian 13 LXC container:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/aliicex/aa-xmpp-bridge/main/ct/aa-xmpp-bridge.sh)"
+```
+
+During installation:
+* Random internal secrets (`SIP_COMPONENT_SECRET`, `ASTERISK_COMPONENT_SECRET`, `SMS_COMPONENT_SECRET`, `TURN_SECRET`, and `WEBHOOK_TOKEN`) are generated and saved to `/etc/aa-xmpp-bridge/secrets.env`.
+* You will be prompted for your Cloudflare Tunnel token. Press **Enter** to skip this step and run `cloudflared service install <TOKEN>` later if preferred.
+
+### Container Specifications
+* **OS:** Debian 13 (unprivileged LXC with `nesting=1` enabled for Docker)
+* **Resources:** 2 vCPU, 1536 MB RAM, 10 GB Disk
+
+---
+
+## Post-Install Configuration
+
+1. **Enter the newly created container** from your Proxmox host:
+   ```bash
+   pct enter <CTID>
+   ```
+
+2. **Edit `/etc/aa-xmpp-bridge/secrets.env`:**
+   ```bash
+   nano /etc/aa-xmpp-bridge/secrets.env
+   ```
+   Fill in your base subdomain, primary XMPP account, and one or more AAISP lines (`AA_LINE_1_*`, `AA_LINE_2_*`, etc.). See `.env.example` for the full reference:
+   ```dotenv
+   SIP_DOMAIN=sip.example.co.uk
+   TARGET_USER_JID=user@yourserver.im
+   LETSENCRYPT_EMAIL=you@example.co.uk
+
+   # Optional: Cloudflare API token (Zone:DNS:Edit) for automated DNS-01 TLS certs
+   CF_DNS_API_TOKEN=
+
+   # Default outbound SMS line alias (fallback for unmatched inbound numbers)
+   DEFAULT_LINE=personal
+
+   # Line 1 (Shared Voice SIP + SMS API)
+   AA_LINE_1_ALIAS=personal
+   AA_LINE_1_HOST=voiceless.aa.net.uk
+   AA_LINE_1_USER=+44XXXXXXXXXX
+   AA_LINE_1_PASSWORD=your_aa_password
+   AA_LINE_1_ORIGINATOR=
+
+   # Line 2 (Optional; add AA_LINE_3_*, etc. as needed)
+   # AA_LINE_2_ALIAS=work
+   # AA_LINE_2_HOST=voiceless.aa.net.uk
+   # AA_LINE_2_USER=+44YYYYYYYYYY
+   # AA_LINE_2_PASSWORD=your_second_aa_password
+   # AA_LINE_2_ORIGINATOR=+44YYYYYYYYYY
+   ```
+
+3. **Apply the configuration and issue TLS certificates:**
+   ```bash
+   aa-bridge-apply
+   ```
+   This obtains Let's Encrypt SAN certificates for all configured lines, configures Prosody and `coturn`, imports TLS certificates, starts an isolated `cheogram-sip-<alias>` container per line, and restarts `sms-xmpp-bridge`.
+
+4. **Configure the AAISP Control Pages:**
+   Sign in to the [AAISP Control Pages](https://aa.net.uk) and open the VoIP settings for each configured number:
+   * Set the **Inbound SMS Target** to:
+     ```text
+     https://example.co.uk
+     ```
+     Replace `YOUR_WEBHOOK_TOKEN` with the `WEBHOOK_TOKEN` value in `/etc/aa-xmpp-bridge/secrets.env`.
+   * Set a monthly outbound call and SMS spending limit on each number as an account-level backstop alongside the bridge's built-in limits.
+
+---
+
+## Setting Up Cheogram and Daily Usage
+
+### 1. Register the Gateway in Cheogram (Android)
+1. Open **Cheogram** on your Android device.
+2. Start a new chat with each configured gateway JID (for example, `personal.sip.example.co.uk` and `work.sip.example.co.uk`) and accept the presence subscription request.
+3. Cheogram will detect each gateway's `jabber:iq:gateway` capability and prompt you to **enable Calling Account / Phone integration**.
+4. Open Android's **Phone app > Settings > Calling accounts** (or follow Cheogram's prompt) and toggle your new gateway accounts **ON**.
+
+### 2. Making and Receiving Calls
+* **From Android's native Phone keypad:** Dial any UK number (for example, `07700900000` or `+447700900000`) and select your Cheogram line (`personal.sip.example.co.uk` or `work.sip.example.co.uk`) when prompted.
+* **Directly inside Cheogram:** Open a chat thread with `+447700900000@personal.sip.example.co.uk` and tap the **Phone (Call)** icon in the top-right toolbar.
+* **Inbound calls:** Incoming calls to any configured AAISP number ring your Android device natively through Cheogram, including over 4G/5G mobile data.
+
+### 3. Sending and Receiving SMS
+* **Direct contact chat:** Open **Cheogram** (or another XMPP client) and send a message to `<UK-number>@<alias>.<SIP_DOMAIN>` (for example, `+447700900000@personal.sip.example.co.uk` or `02079460000@personal.sip.example.co.uk`). Turn off OMEMO or PGP encryption for SMS contact chats, as standard SMS is unencrypted.
+* **One-step root command:** Send `message <UK number> <text>` directly to the root gateway JID (`<alias>.<SIP_DOMAIN>`), such as:
+  ```text
+  message 020 7946 0000 Running 5 mins late
+  ```
+  The bridge stages the SMS in that contact's thread and replies with a tappable `xmpp:` link to open the chat and confirm.
+* **Confirmation and bill protection:** Non-UK numbers and `09` premium-rate numbers are blocked. Before sending, the bridge displays the sending line, destination number, SMS part count, estimated cost (3.6p per part) and any Unicode or emoji warning. Reply `y` within 60 seconds to confirm, or `n` to cancel.
+* **Inbound SMS:** Incoming texts arrive straight inside that sender's unified chat thread (`+44...@<alias>.<SIP_DOMAIN>` or `<senderID>@<alias>.<SIP_DOMAIN>`).
+
+### 4. Gateway Commands
+Send any of these commands directly to the root gateway JID (`<alias>.<SIP_DOMAIN>`, such as `personal.sip.example.co.uk`):
+* `message <UK number>`: Get a tappable `xmpp:` link to start a chat with that UK number.
+* `message <UK number> <text>`: Stage an outbound SMS directly in that contact's thread and get a tappable `xmpp:` link to confirm it.
+* `lines`: List all configured phone lines, their numbers and their unified gateway JIDs.
+* `status`: Check whether any per-contact SMS confirmations are currently pending.
+* `help`: Display a summary of usage and commands.
+
+---
+
+## Adding Additional Lines (Multi-Line Setup)
+
+You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC container:
+
+1. **Add DNS SRV records** for the new alias (for example, `work`):
+   * `_xmpp-server._tcp.work.sip.example.co.uk` -> `0 5 5269 sip.example.co.uk.`
+   * `_xmpp-server._tcp.asterisk-work.sip.example.co.uk` -> `0 5 5269 sip.example.co.uk.`
+   *(Your existing `*.sip.example.co.uk` wildcard `CNAME` already covers the hostnames.)*
+2. **Uncomment `AA_LINE_2_*`** (or add `AA_LINE_3_*`, etc.) in `/etc/aa-xmpp-bridge/secrets.env`:
+   ```dotenv
+   AA_LINE_2_ALIAS=work
+   AA_LINE_2_HOST=voiceless.aa.net.uk
+   AA_LINE_2_USER=+44YYYYYYYYYY
+   AA_LINE_2_PASSWORD=your_second_aa_password
+   AA_LINE_2_ORIGINATOR=
+   ```
+   *(If the second number is a presentation number sharing the same AAISP VoIP login as Line 1, enter Line 1's `USER` and `PASSWORD` and set `AA_LINE_2_ORIGINATOR` to the second number.)*
+3. **Reapply the configuration** to expand the TLS certificate, update Prosody, start the additional `cheogram-sip-<alias>` container and reload the SMS bridge:
+   ```bash
+   aa-bridge-apply
+   ```
+4. **Configure the AAISP Control Pages:** Set the new number's **Inbound SMS Target** to the same `https://example.co.uk` URL.
+5. **Register in Cheogram:** Start a new chat with `work.sip.example.co.uk` and enable its Calling Account in Android's Phone settings.
+
+---
+
+## Maintenance, Updates and Diagnostics
+
+* **Update container, pull latest `cheogram-sip` image and deploy latest SMS bridge release:**
+  Run `update` inside the LXC shell (or via Proxmox VE's update command), which executes `update_script` in `ct/aa-xmpp-bridge.sh`.
+* **Reapply changes after editing `secrets.env`:**
+  ```bash
+  aa-bridge-apply
+  ```
+  *(Pass `--skip-certbot` if you have not added or renamed any line aliases.)*
+* **Inspect service logs:**
+  ```bash
+  journalctl -u sms-xmpp-bridge -f
+  journalctl -u prosody -u coturn -f
+  docker logs -f cheogram-sip-personal
+  ```
+  *(Security note: Webhook request URLs include your webhook token. Redact tokens from HTTP logs before sharing.)*
+* **Asterisk CLI diagnostics:**
+  ```bash
+  docker exec cheogram-sip-personal asterisk -rx "sip show registry"
+  docker exec cheogram-sip-personal asterisk -rx "sip show peers"
+  docker exec cheogram-sip-personal asterisk -rx "core show channels"
+  ```
+
+---
+
+## Related Projects
+* [`singpolyma/cheogram-sip`](https://sip.cheogram.com/) : Upstream mobile-friendly XMPP/Jingle-to-SIP gateway powering JMP.chat.
+* [`Cheogram`](https://cheogram.com) : Extensible XMPP client with native Android phone dialer integration.
