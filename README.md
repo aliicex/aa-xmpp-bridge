@@ -236,9 +236,13 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
 * **Asterisk CLI diagnostics:**
   ```bash
   docker exec cheogram-sip-personal asterisk -rx "sip show registry"
+  docker exec cheogram-sip-personal asterisk -rx "xmpp show connections"
   docker exec cheogram-sip-personal asterisk -rx "sip show peers"
+  docker exec cheogram-sip-personal asterisk -rx "sip show settings" | grep -E "Externaddr|Localnet|NAT"
+  docker exec cheogram-sip-personal cat /etc/asterisk/rtp.conf
   docker exec cheogram-sip-personal asterisk -rx "core show channels"
   ```
+
 
 ---
 
