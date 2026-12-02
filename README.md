@@ -33,6 +33,8 @@ By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN 
 * **Built-in NAT traversal:** `coturn` is automatically configured and advertised via XEP-0215 (`external_services`) so two-way audio works reliably across 4G/5G carrier NATs.
 * **Spending and premium-rate controls:** Before sending an SMS, the bridge previews the sending line, destination number, number of SMS parts and estimated cost (3.6p per part), warns about Unicode and emoji encoding, converts supported smart punctuation to GSM-7, accepts valid UK numbers (`01`, `02`, `03`, `07`, `080`, `084`, `087`) while blocking non-UK and `09` premium-rate numbers, limits messages to four parts and caps sending at 30 SMS per hour.
 * **Security:** Secrets are stored in a root-only environment file (`/etc/aa-xmpp-bridge/secrets.env`). Webhook tokens are checked in constant time, presence subscriptions and commands are restricted to `TARGET_USER_JID`, and OMEMO-encrypted stanzas receive a plain-text warning.
+* **Automated health monitoring and XMPP alerts:** A `systemd` timer (`aa-bridge-healthcheck.timer`) checks Prosody, `coturn`, `sms-xmpp-bridge`, `cloudflared`, all `cheogram-sip-<alias>` containers, AAISP SIP trunk registrations, and Asterisk XMPP component connections every 5 minutes, sending deduplicated failure and recovery notifications straight to your gateway thread in Cheogram.
+
 
 ---
 
@@ -226,6 +228,12 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
   aa-bridge-apply
   ```
   *(Pass `--skip-certbot` if you have not added or renamed any line aliases.)*
+* **Run or inspect the automated healthcheck:**
+  ```bash
+  /usr/local/bin/aa-bridge-healthcheck
+  systemctl status aa-bridge-healthcheck.timer
+  journalctl -u aa-bridge-healthcheck -n 20
+  ```
 * **Inspect service logs:**
   ```bash
   journalctl -u sms-xmpp-bridge -f
