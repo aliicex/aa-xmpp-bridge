@@ -125,6 +125,10 @@ During installation:
    # Optional: Cloudflare API token (Zone:DNS:Edit) for automated DNS-01 TLS certs
    CF_DNS_API_TOKEN=
 
+   # Public STUN server (host:port) for Asterisk Jingle ICE discovery
+   # Fallback: stun.l.google.com:19302
+   STUN_SERVER=stun.nextcloud.com:443
+
    # Default outbound SMS line alias (fallback for unmatched inbound numbers)
    DEFAULT_LINE=personal
 

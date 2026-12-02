@@ -465,6 +465,7 @@ for i in "${!LINE_ALIASES[@]}"; do
     -e LINE_RTP_START="$rtp_start" \
     -e LINE_RTP_END="$rtp_end" \
     -e PUBLIC_IPV4="$PUBLIC_IPV4" \
+    -e STUN_SERVER="${STUN_SERVER:-stun.nextcloud.com:443}" \
     -e LOCAL_SUBNET="$LOCAL_SUBNET" \
     singpolyma/cheogram-sip:latest \
     -c '
@@ -505,10 +506,15 @@ for i in "${!LINE_ALIASES[@]}"; do
         sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
         grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
-        STUN_FQDN="stun.nextcloud.com"
+        STUN_CFG="${STUN_SERVER}"
+        [ -z "$STUN_CFG" ] && STUN_CFG="stun.nextcloud.com:443"
+        STUN_FQDN="${STUN_CFG%:*}"
+        STUN_PORT="${STUN_CFG##*:}"
+        [ "$STUN_PORT" = "$STUN_CFG" ] && STUN_PORT="443"
         STUN_HOST="$(getent ahostsv4 "$STUN_FQDN" 2>/dev/null | cut -d" " -f1 | head -n1)"
         STUN_HOST="${STUN_HOST:-$STUN_FQDN}"
-        printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:443\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" > /etc/asterisk/rtp.conf
+        printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:%s\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" "$STUN_PORT" > /etc/asterisk/rtp.conf
+
 
         asterisk -rx "core restart now" >/dev/null 2>&1
       ) &
