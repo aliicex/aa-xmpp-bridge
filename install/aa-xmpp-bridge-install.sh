@@ -526,9 +526,12 @@ class AlertComp(ComponentXMPP):
         await asyncio.sleep(1)
         self.disconnect()
 
-comp = AlertComp()
-comp.connect()
-comp.process(forever=False)
+async def main():
+    comp = AlertComp()
+    comp.connect()
+    await asyncio.wait_for(comp.disconnected, timeout=10)
+
+asyncio.run(main())
 PY
 }
 
