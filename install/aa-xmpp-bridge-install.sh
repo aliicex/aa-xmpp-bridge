@@ -478,8 +478,8 @@ for i in "${!LINE_ALIASES[@]}"; do
       sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
       grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
-      sed -i "/^icesupport=/d; /^stunaddr=/d" /etc/asterisk/rtp.conf
-      sed -i "/^\[general\]/a icesupport=true\nstunaddr=127.0.0.1:3478" /etc/asterisk/rtp.conf
+      sed -i "/^rtpstart=/d; /^rtpend=/d; /^icesupport=/d; /^stunaddr=/d" /etc/asterisk/rtp.conf
+      sed -i "/^\[general\]/a rtpstart=$LINE_RTP_START\nrtpend=$LINE_RTP_END\nicesupport=true\nstunaddr=127.0.0.1:3478" /etc/asterisk/rtp.conf
 
       asterisk -rx "module reload res_rtp_asterisk.so" >/dev/null
       asterisk -rx "sip reload" >/dev/null
