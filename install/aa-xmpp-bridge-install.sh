@@ -344,6 +344,14 @@ external_services = {
         secret = "${TURN_SECRET}";
         ttl = 86400;
     };
+    {
+        type = "turns";
+        host = "${TURN_DOMAIN}";
+        port = 5349;
+        transport = "tcp";
+        secret = "${TURN_SECRET}";
+        ttl = 86400;
+    };
 }
 
 external_addresses = ${EXTERNAL_ADDRESSES}
@@ -389,6 +397,12 @@ systemctl restart prosody
 echo "==> Writing coturn configuration..."
 sed -i 's/^#*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn || echo "TURNSERVER_ENABLED=1" >>/etc/default/coturn
 
+mkdir -p /etc/coturn/certs
+cp "/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem" /etc/coturn/certs/fullchain.pem
+cp "/etc/letsencrypt/live/${SIP_DOMAIN}/privkey.pem" /etc/coturn/certs/privkey.pem
+chown -R turnserver:turnserver /etc/coturn/certs
+chmod 600 /etc/coturn/certs/privkey.pem
+
 cat <<COTURN >/etc/turnserver.conf
 listening-port=3478
 tls-listening-port=5349
@@ -398,11 +412,15 @@ static-auth-secret=${TURN_SECRET}
 realm=${TURN_DOMAIN}
 external-ip=${PUBLIC_IPV4}/${LOCAL_IPV4}
 ${COTURN_EXT_IPV6}
-cert=/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem
-pkey=/etc/letsencrypt/live/${SIP_DOMAIN}/privkey.pem
-min-port=12000
-max-port=15000
+cert=/etc/coturn/certs/fullchain.pem
+pkey=/etc/coturn/certs/privkey.pem
+min-port=20000
+max-port=25000
 no-multicast-peers
+no-loopback-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
 COTURN
 
 systemctl enable -q --now coturn
@@ -455,8 +473,6 @@ for i in "${!LINE_ALIASES[@]}"; do
       sed -i "s/^tcpbindaddr=.*/tcpbindaddr=0.0.0.0:$LINE_SIP_PORT/" /etc/asterisk/sip.conf
       sed -i '\''s/^allowoverlap=no/allowoverlap=no\nallowguest=no\nqualify=yes/'\'' /etc/asterisk/sip.conf
       sed -i "s/^;bindport=.*/bindport=$LINE_IAX_PORT/; s/^bindport=.*/bindport=$LINE_IAX_PORT/" /etc/asterisk/iax.conf
-      sed -i "s/^rtpstart=.*/rtpstart=$LINE_RTP_START/" /etc/asterisk/rtp.conf
-      sed -i "s/^rtpend=.*/rtpend=$LINE_RTP_END/" /etc/asterisk/rtp.conf
       grep -q "^keepalive=no" /etc/asterisk/xmpp.conf || sed -i "/^\[asterisk\]/a keepalive=no" /etc/asterisk/xmpp.conf
       awk -v jid="$SIP_JID" '\''
         /if not extension:match\("\[\^0-9\]"\) then/ {
@@ -475,24 +491,28 @@ for i in "${!LINE_ALIASES[@]}"; do
       if [ "$LINE_LOOPBACK_IP" != "127.0.0.1" ]; then
         sed -i "s/127\.0\.0\.1/$LINE_LOOPBACK_IP/g" /bin/cheogram-sip
       fi
+
+      # Wait for entrypoint.sh to finish generating configs and booting Asterisk, then apply NAT/RTP settings
+      (
+        for _ in $(seq 1 30); do
+          if asterisk -rx "core show uptime" >/dev/null 2>&1; then
+            break
+          fi
+          sleep 1
+        done
+
+        sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d" /etc/asterisk/sip.conf
+        sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
+        grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
+
+        printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\n" "$LINE_RTP_START" "$LINE_RTP_END" > /etc/asterisk/rtp.conf
+
+        asterisk -rx "core reload" >/dev/null 2>&1
+      ) &
+
       exec /bin/entrypoint.sh
     ' >/dev/null
-
-  (
-    sleep 4
-    docker exec "$container_name" sh -c '
-      sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d" /etc/asterisk/sip.conf
-      sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
-      grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
-
-      STUN_HOST="stun.l.google.com"
-      printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:19302\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" > /etc/asterisk/rtp.conf
-
-      asterisk -rx "core restart now" >/dev/null
-    '
-  ) &
 done
-wait
 
 echo "==> Restarting SMS-XMPP-Bridge service..."
 systemctl restart sms-xmpp-bridge
@@ -637,8 +657,19 @@ chmod +x /usr/local/bin/aa-bridge-apply
 mkdir -p /etc/letsencrypt/renewal-hooks/deploy
 cat <<'HOOK' >/etc/letsencrypt/renewal-hooks/deploy/reload-aa-bridge.sh
 #!/usr/bin/env bash
+set -euo pipefail
+source /etc/aa-xmpp-bridge/secrets.env
+
 prosodyctl --root cert import /etc/letsencrypt/live
 systemctl reload prosody || systemctl restart prosody
+
+if [[ -n "${SIP_DOMAIN:-}" && -d "/etc/letsencrypt/live/${SIP_DOMAIN}" ]]; then
+  mkdir -p /etc/coturn/certs
+  cp "/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem" /etc/coturn/certs/fullchain.pem
+  cp "/etc/letsencrypt/live/${SIP_DOMAIN}/privkey.pem" /etc/coturn/certs/privkey.pem
+  chown -R turnserver:turnserver /etc/coturn/certs
+  chmod 600 /etc/coturn/certs/privkey.pem
+fi
 systemctl restart coturn
 HOOK
 chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-aa-bridge.sh

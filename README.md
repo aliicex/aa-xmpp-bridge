@@ -67,7 +67,8 @@ Forward the following ports from your router to the Proxmox LXC container's LAN 
 | `5269` | TCP | Prosody XMPP server-to-server (s2s) federation |
 | `3478` | TCP & UDP | `coturn` STUN / TURN |
 | `5349` | TCP | `coturn` TURNS (TLS) |
-| `10000–15000` | UDP | RTP / SRTP real-time voice audio media |
+| `10000–19999` | UDP | Asterisk RTP / SRTP voice media (`1,000` ports per configured line, up to 10 lines) |
+| `20000–25000` | UDP | `coturn` TURN media relay range |
 | `80` | TCP | Let's Encrypt HTTP-01 challenge *(not needed if using `CF_DNS_API_TOKEN`)* |
 
 ### 4. Cloudflare Tunnel (for Inbound SMS Webhooks)
@@ -130,15 +131,17 @@ During installation:
    # Line 1 (Shared Voice SIP + SMS API)
    AA_LINE_1_ALIAS=personal
    AA_LINE_1_HOST=voiceless.aa.net.uk
-   AA_LINE_1_USER=+44XXXXXXXXXX
+   AA_LINE_1_USERNAME=+44XXXXXXXXXX
    AA_LINE_1_PASSWORD=your_aa_password
+   AA_LINE_1_NUMBER=+44XXXXXXXXXX
    AA_LINE_1_ORIGINATOR=
 
    # Line 2 (Optional; add AA_LINE_3_*, etc. as needed)
    # AA_LINE_2_ALIAS=work
    # AA_LINE_2_HOST=voiceless.aa.net.uk
-   # AA_LINE_2_USER=+44YYYYYYYYYY
+   # AA_LINE_2_USERNAME=+44YYYYYYYYYY
    # AA_LINE_2_PASSWORD=your_second_aa_password
+   # AA_LINE_2_NUMBER=+44XXXXXXXXXX
    # AA_LINE_2_ORIGINATOR=+44YYYYYYYYYY
    ```
 
@@ -152,7 +155,7 @@ During installation:
    Sign in to the [AAISP Control Pages](https://aa.net.uk) and open the VoIP settings for each configured number:
    * Set the **Inbound SMS Target** to:
      ```text
-     https://example.co.uk
+     https://sms.example.co.uk/webhook?token=YOUR_WEBHOOK_TOKEN
      ```
      Replace `YOUR_WEBHOOK_TOKEN` with the `WEBHOOK_TOKEN` value in `/etc/aa-xmpp-bridge/secrets.env`.
    * Set a monthly outbound call and SMS spending limit on each number as an account-level backstop alongside the bridge's built-in limits.
