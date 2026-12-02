@@ -350,6 +350,13 @@ external_addresses = ${EXTERNAL_ADDRESSES}
 
 VirtualHost "${SIP_DOMAIN}"
     allow_registration = false
+
+Component "alerts-${DEFAULT_LINE:-personal}.${SIP_DOMAIN}"
+    component_secret = "${SMS_COMPONENT_SECRET}"
+    modules_enabled = { "unified_pstn" }
+    unified_role = "sms"
+    unified_peer_host = "${DEFAULT_LINE:-personal}.${SIP_DOMAIN}"
+    unified_target_jid = "${TARGET_USER_JID}"
 PROSODY
 
 for alias_val in "${LINE_ALIASES[@]}"; do
@@ -505,7 +512,7 @@ source "$SECRETS_FILE"
 set +a
 
 DEFAULT_ALIAS="${DEFAULT_LINE:-personal}"
-SENDER_JID="sms-${DEFAULT_ALIAS}.${SIP_DOMAIN}"
+SENDER_JID="alerts-${DEFAULT_ALIAS}.${SIP_DOMAIN}"
 COMP_SECRET="${SMS_COMPONENT_SECRET}"
 
 send_xmpp_alert() {
