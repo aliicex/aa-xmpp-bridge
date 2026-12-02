@@ -567,6 +567,23 @@ for alias in "${ALIASES[@]}"; do
   fi
 done
 
+# Check root disk usage (alert at >= 85%)
+DISK_PCT=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
+if [[ -n "$DISK_PCT" ]] && (( DISK_PCT >= 85 )); then
+  ISSUES+=("High disk usage on /: ${DISK_PCT}%")
+fi
+
+# Check Let's Encrypt certificate expiry (alert if expiring within 14 days)
+CERT_FILE="/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem"
+if [[ -f "$CERT_FILE" ]]; then
+  if ! openssl x509 -checkend 1209600 -noout -in "$CERT_FILE" >/dev/null 2>&1; then
+    EXPIRY_DATE=$(openssl x509 -enddate -noout -in "$CERT_FILE" 2>/dev/null | cut -d= -f2)
+    ISSUES+=("TLS certificate expiring soon (${EXPIRY_DATE:-unknown})")
+  fi
+else
+  ISSUES+=("TLS certificate missing: $CERT_FILE")
+fi
+
 if ((${#ISSUES[@]} > 0)); then
   REPORT=$(printf "• %s\n" "${ISSUES[@]}")
   PREV_REPORT=""
