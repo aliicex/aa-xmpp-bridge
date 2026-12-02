@@ -31,13 +31,25 @@ function update_script() {
   $STD apt-get upgrade -y
   msg_ok "Updated OS Packages"
 
+  msg_info "Updating OS Packages"
+  $STD apt-get update
+  $STD apt-get upgrade -y
+  msg_ok "Updated OS Packages"
+
   msg_info "Updating aa-bridge-apply Helper"
   TMP_INSTALL=$(mktemp)
+  TMP_HELPER=$(mktemp)
   curl -fsSL "${_CS_DEFAULT_URL}/install/aa-xmpp-bridge-install.sh" -o "$TMP_INSTALL"
-  sed -n "/^cat <<'EOF' >\/usr\/local\/bin\/aa-bridge-apply$/,/^EOF$/p" "$TMP_INSTALL" | sed '1d;$d' >/usr/local/bin/aa-bridge-apply
-  chmod +x /usr/local/bin/aa-bridge-apply
-  rm -f "$TMP_INSTALL"
-  msg_ok "Updated aa-bridge-apply Helper"
+  sed -n "/^cat <<'EOF' >\/usr\/local\/bin\/aa-bridge-apply$/,/^EOF$/p" "$TMP_INSTALL" | sed '1d;$d' >"$TMP_HELPER"
+  if [[ -s "$TMP_HELPER" ]]; then
+    install -m 0755 "$TMP_HELPER" /usr/local/bin/aa-bridge-apply
+    msg_ok "Updated aa-bridge-apply Helper"
+  else
+    msg_error "Failed to extract aa-bridge-apply from install script"
+    rm -f "$TMP_INSTALL" "$TMP_HELPER"
+    exit 1
+  fi
+  rm -f "$TMP_INSTALL" "$TMP_HELPER"
 
   if check_for_gh_release "aa-xmpp-bridge" "aliicex/aa-xmpp-bridge"; then
     msg_info "Stopping SMS Bridge Service"
