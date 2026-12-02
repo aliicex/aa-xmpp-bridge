@@ -244,17 +244,17 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
   ```bash
   journalctl -u sms-xmpp-bridge -f
   journalctl -u prosody -u coturn -f
-  docker logs -f cheogram-sip-personal
+  docker logs -f cheogram-sip-<alias>
   ```
   *(Security note: Webhook request URLs include your webhook token. Redact tokens from HTTP logs before sharing.)*
 * **Asterisk CLI diagnostics:**
   ```bash
-  docker exec cheogram-sip-personal asterisk -rx "sip show registry"
-  docker exec cheogram-sip-personal asterisk -rx "xmpp show connections"
-  docker exec cheogram-sip-personal asterisk -rx "sip show peers"
-  docker exec cheogram-sip-personal asterisk -rx "sip show settings" | grep -E "Externaddr|Localnet|NAT"
-  docker exec cheogram-sip-personal cat /etc/asterisk/rtp.conf
-  docker exec cheogram-sip-personal asterisk -rx "core show channels"
+  docker exec cheogram-sip-<alias> asterisk -rx "sip show registry"
+  docker exec cheogram-sip-<alias> asterisk -rx "xmpp show connections"
+  docker exec cheogram-sip-<alias> asterisk -rx "sip show peers"
+  docker exec cheogram-sip-<alias> asterisk -rx "sip show settings" | grep -E "Externaddr|Localnet|NAT"
+  docker exec cheogram-sip-<alias> cat /etc/asterisk/rtp.conf
+  docker exec cheogram-sip-<alias> asterisk -rx "core show channels"
   ```
 
 
