@@ -490,6 +490,116 @@ wait
 echo "==> Restarting SMS-XMPP-Bridge service..."
 systemctl restart sms-xmpp-bridge
 
+echo "==> Installing healthcheck & XMPP alerting timer..."
+cat <<'HEALTH' >/usr/local/bin/aa-bridge-healthcheck
+#!/usr/bin/env bash
+set -euo pipefail
+
+SECRETS_FILE="/etc/aa-xmpp-bridge/secrets.env"
+STATE_FILE="/run/aa-bridge-health.state"
+[[ -f "$SECRETS_FILE" ]] || exit 0
+
+set -a
+# shellcheck disable=SC1090
+source "$SECRETS_FILE"
+set +a
+
+DEFAULT_ALIAS="${DEFAULT_LINE:-personal}"
+SENDER_JID="sms-${DEFAULT_ALIAS}.${SIP_DOMAIN}"
+COMP_SECRET="${SMS_COMPONENT_SECRET}"
+
+send_xmpp_alert() {
+  local body="$1"
+  /opt/aa-xmpp-bridge/.venv/bin/python - "$SENDER_JID" "$COMP_SECRET" "$TARGET_USER_JID" "$body" <<'PY'
+import asyncio, sys
+from slixmpp.componentxmpp import ComponentXMPP
+
+sender, secret, target, msg = sys.argv[1:5]
+
+class AlertComp(ComponentXMPP):
+    def __init__(self):
+        super().__init__(sender, secret, "127.0.0.1", 5347)
+        self.add_event_handler("session_start", self.on_start)
+
+    async def on_start(self, _):
+        self.send_message(mto=target, mfrom=sender, mbody=msg, mtype="chat")
+        await asyncio.sleep(1)
+        self.disconnect()
+
+comp = AlertComp()
+comp.connect()
+comp.process(forever=False)
+PY
+}
+
+ISSUES=()
+
+for svc in prosody coturn sms-xmpp-bridge; do
+  systemctl is-active --quiet "$svc" || ISSUES+=("Service down: $svc")
+done
+
+if systemctl list-unit-files cloudflared.service | grep -q enabled; then
+  systemctl is-active --quiet cloudflared || ISSUES+=("Service down: cloudflared")
+fi
+
+mapfile -t ALIASES < <(compgen -v | sed -nE 's/^AA_LINE_[0-9]+_ALIAS$/&/p' | while read -r v; do echo "${!v}"; done)
+for alias in "${ALIASES[@]}"; do
+  cname="cheogram-sip-${alias}"
+  if ! docker ps --format '{{.Names}}' | grep -qx "$cname"; then
+    ISSUES+=("Container down: $cname")
+    continue
+  fi
+  if ! docker exec "$cname" asterisk -rx "sip show registry" 2>/dev/null | grep -q "Registered"; then
+    ISSUES+=("SIP trunk unregistered on $cname")
+  fi
+  if ! docker exec "$cname" asterisk -rx "xmpp show connections" 2>/dev/null | grep -q "Connected"; then
+    ISSUES+=("XMPP component disconnected on $cname")
+  fi
+done
+
+if ((${#ISSUES[@]} > 0)); then
+  REPORT=$(printf "• %s\n" "${ISSUES[@]}")
+  PREV_REPORT=""
+  [[ -f "$STATE_FILE" ]] && PREV_REPORT=$(cat "$STATE_FILE")
+  if [[ "$REPORT" != "$PREV_REPORT" ]]; then
+    printf "%s" "$REPORT" >"$STATE_FILE"
+    send_xmpp_alert $'⚠️ aa-xmpp-bridge Alert:\n'"$REPORT" || true
+  fi
+else
+  if [[ -f "$STATE_FILE" ]]; then
+    rm -f "$STATE_FILE"
+    send_xmpp_alert "✅ aa-xmpp-bridge Recovered: All SIP, XMPP, and bridge services are healthy." || true
+  fi
+fi
+HEALTH
+chmod +x /usr/local/bin/aa-bridge-healthcheck
+
+cat <<'UNIT' >/etc/systemd/system/aa-bridge-healthcheck.service
+[Unit]
+Description=aa-xmpp-bridge Health Check & XMPP Alerter
+After=network-online.target prosody.service docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aa-bridge-healthcheck
+UNIT
+
+cat <<'TIMER' >/etc/systemd/system/aa-bridge-healthcheck.timer
+[Unit]
+Description=Run aa-xmpp-bridge healthcheck every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=aa-bridge-healthcheck.service
+
+[Install]
+WantedBy=timers.target
+TIMER
+
+systemctl daemon-reload
+systemctl enable -q --now aa-bridge-healthcheck.timer
+
 echo "==> Done! Unified SMS + Voice gateway JIDs for Cheogram:"
 for alias_val in "${LINE_ALIASES[@]}"; do
   echo "   • ${alias_val}.${SIP_DOMAIN}  (Voice + SMS unified)"
