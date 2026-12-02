@@ -506,7 +506,7 @@ for i in "${!LINE_ALIASES[@]}"; do
         grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
         STUN_FQDN="stun.nextcloud.com"
-        STUN_HOST="$(getent ahostsv4 "$STUN_FQDN" 2>/dev/null | awk '{print $1; exit}')"
+        STUN_HOST="$(getent ahostsv4 "$STUN_FQDN" 2>/dev/null | cut -d" " -f1 | head -n1)"
         STUN_HOST="${STUN_HOST:-$STUN_FQDN}"
         printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:443\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" > /etc/asterisk/rtp.conf
 
