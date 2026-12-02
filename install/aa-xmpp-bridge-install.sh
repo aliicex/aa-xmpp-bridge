@@ -207,6 +207,22 @@ else
   EXTERNAL_ADDRESSES="{ \"${PUBLIC_IPV4}\" }"
 fi
 
+PRIMARY_IFACE="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')"
+LOCAL_IPV4="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}')"
+LOCAL_SUBNET="$(ip -4 route show dev "$PRIMARY_IFACE" proto kernel scope link | awk '{print $1; exit}')"
+if [[ -z "$LOCAL_IPV4" || -z "$LOCAL_SUBNET" ]]; then
+  echo "Error: Could not detect LXC LAN IPv4 or subnet." >&2
+  exit 1
+fi
+
+LOCAL_IPV6="$(ip -6 addr show dev "$PRIMARY_IFACE" scope global 2>/dev/null | awk '/inet6/ {sub(/\/.*/, "", $2); print $2; exit}')"
+COTURN_EXT_IPV6=""
+if [[ -n "$PUBLIC_IPV6" && -n "$LOCAL_IPV6" ]]; then
+  COTURN_EXT_IPV6="external-ip=${PUBLIC_IPV6}/${LOCAL_IPV6}"
+elif [[ -n "$PUBLIC_IPV6" ]]; then
+  COTURN_EXT_IPV6="external-ip=${PUBLIC_IPV6}"
+fi
+
 CERT_DOMAINS=(-d "$SIP_DOMAIN" -d "$TURN_DOMAIN")
 for alias_val in "${LINE_ALIASES[@]}"; do
   CERT_DOMAINS+=(-d "${alias_val}.${SIP_DOMAIN}" -d "asterisk-${alias_val}.${SIP_DOMAIN}")
@@ -373,9 +389,11 @@ fingerprint
 use-auth-secret
 static-auth-secret=${TURN_SECRET}
 realm=${TURN_DOMAIN}
+external-ip=${PUBLIC_IPV4}/${LOCAL_IPV4}
+${COTURN_EXT_IPV6}
 cert=/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem
 pkey=/etc/letsencrypt/live/${SIP_DOMAIN}/privkey.pem
-min-port=10000
+min-port=12000
 max-port=15000
 no-multicast-peers
 COTURN
@@ -421,6 +439,8 @@ for i in "${!LINE_ALIASES[@]}"; do
     -e LINE_IAX_PORT="$iax_port" \
     -e LINE_RTP_START="$rtp_start" \
     -e LINE_RTP_END="$rtp_end" \
+    -e PUBLIC_IPV4="$PUBLIC_IPV4" \
+    -e LOCAL_SUBNET="$LOCAL_SUBNET" \
     singpolyma/cheogram-sip:latest \
     -c '
       sed -i "s/^bindaddr.*/bindaddr = $LINE_LOOPBACK_IP/" /etc/asterisk/manager.conf
@@ -453,7 +473,17 @@ for i in "${!LINE_ALIASES[@]}"; do
 
   (
     sleep 4
-    docker exec "$container_name" sh -c 'grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf; asterisk -rx "sip reload" >/dev/null'
+    docker exec "$container_name" sh -c '
+      sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d" /etc/asterisk/sip.conf
+      sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
+      grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
+
+      sed -i "/^icesupport=/d; /^stunaddr=/d" /etc/asterisk/rtp.conf
+      sed -i "/^\[general\]/a icesupport=true\nstunaddr=127.0.0.1:3478" /etc/asterisk/rtp.conf
+
+      asterisk -rx "module reload res_rtp_asterisk.so" >/dev/null
+      asterisk -rx "sip reload" >/dev/null
+    '
   ) &
 done
 wait
