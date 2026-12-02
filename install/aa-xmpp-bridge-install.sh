@@ -505,9 +505,12 @@ for i in "${!LINE_ALIASES[@]}"; do
         sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
         grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
-        printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\n" "$LINE_RTP_START" "$LINE_RTP_END" > /etc/asterisk/rtp.conf
+        STUN_FQDN="stun.nextcloud.com"
+        STUN_HOST="$(getent ahostsv4 "$STUN_FQDN" 2>/dev/null | awk '{print $1; exit}')"
+        STUN_HOST="${STUN_HOST:-$STUN_FQDN}"
+        printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:443\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" > /etc/asterisk/rtp.conf
 
-        asterisk -rx "core reload" >/dev/null 2>&1
+        asterisk -rx "core restart now" >/dev/null 2>&1
       ) &
 
       exec /bin/entrypoint.sh
