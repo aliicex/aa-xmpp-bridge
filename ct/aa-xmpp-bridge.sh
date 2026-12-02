@@ -39,7 +39,7 @@ function update_script() {
   msg_info "Updating aa-bridge-apply Helper"
   TMP_INSTALL=$(mktemp)
   TMP_HELPER=$(mktemp)
-  curl -fsSL "${_CS_DEFAULT_URL}/install/aa-xmpp-bridge-install.sh" -o "$TMP_INSTALL"
+  curl -fsSL "${_CS_DEFAULT_URL}/install/aa-xmpp-bridge-install.sh?$(date +%s)" -o "$TMP_INSTALL"
   sed -n "/^cat <<'EOF' >\/usr\/local\/bin\/aa-bridge-apply$/,/^EOF$/p" "$TMP_INSTALL" | sed '1d;$d' >"$TMP_HELPER"
   if [[ -s "$TMP_HELPER" ]]; then
     install -m 0755 "$TMP_HELPER" /usr/local/bin/aa-bridge-apply
