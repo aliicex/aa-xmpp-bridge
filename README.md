@@ -30,10 +30,10 @@ By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN 
 * **Keep your existing XMPP identity:** Stay logged into Cheogram with your current XMPP account (`TARGET_USER_JID`). Prosody runs purely as a federated gateway domain.
 * **Unified SMS and voice threads:** Prosody's `mod_unified_pstn` module routes Jingle call signalling to `cheogram-sip` and text messages to the local `sms-<alias>.<SIP_DOMAIN>` component, presenting both under a single contact JID (`+44...@<alias>.<SIP_DOMAIN>`).
 * **Multi-line support:** Each configured line (`personal`, `work`, etc.) registers as its own XMPP gateway (`<alias>.<SIP_DOMAIN>`) and appears as a separate selectable Calling Account in Android's native dialer.
-* **Built-in NAT traversal:** `coturn` is automatically configured and advertised via XEP-0215 (`external_services`) so two-way audio works reliably across 4G/5G carrier NATs.
+* **Built-in NAT traversal:** `coturn` runs locally on port `3478` and is advertised via XEP-0215 (`external_services`) so your phone can relay audio across 4G/5G carrier NATs, while Asterisk uses an external STUN server on port `443` (`stun.nextcloud.com`, least likely to be firewall-blocked) to discover its public IP without conflicting with `coturn` on `3478`.
 * **Spending and premium-rate controls:** Before sending an SMS, the bridge previews the sending line, destination number, number of SMS parts and estimated cost (3.6p per part), warns about Unicode and emoji encoding, converts supported smart punctuation to GSM-7, accepts valid UK numbers (`01`, `02`, `03`, `07`, `080`, `084`, `087`) while blocking non-UK and `09` premium-rate numbers, limits messages to four parts and caps sending at 30 SMS per hour.
 * **Security:** Secrets are stored in a root-only environment file (`/etc/aa-xmpp-bridge/secrets.env`). Webhook tokens are checked in constant time, presence subscriptions and commands are restricted to `TARGET_USER_JID`, and OMEMO-encrypted stanzas receive a plain-text warning.
-* * **Automated health monitoring and XMPP alerts:** A `systemd` timer (`aa-bridge-healthcheck.timer`) checks Prosody, `coturn`, `sms-xmpp-bridge`, `cloudflared`, all `cheogram-sip-<alias>` containers, AAISP SIP trunk registrations, Asterisk XMPP component connections, root disk usage (≥ 85%), and TLS certificate expiry (< 14 days) every 5 minutes, sending deduplicated failure and recovery notifications straight to your gateway thread in Cheogram.
+* **Automated health monitoring and XMPP alerts:** A `systemd` timer (`aa-bridge-healthcheck.timer`) checks Prosody, `coturn`, `sms-xmpp-bridge`, `cloudflared`, all `cheogram-sip-<alias>` containers, AAISP SIP trunk registrations, Asterisk XMPP component connections, root disk usage (≥ 85%), and TLS certificate expiry (< 14 days) every 5 minutes, sending deduplicated failure and recovery notifications straight to your gateway thread in Cheogram.
 
 ---
 
@@ -149,6 +149,7 @@ During installation:
    # AA_LINE_2_ORIGINATOR=+44YYYYYYYYYY
    ```
 
+*(Note: `STUN_SERVER` intentionally avoids port `3478` so Asterisk's Jingle ICE discovery never conflicts with your local `coturn` service listening on `3478` inside the same container. `stun.nextcloud.com:443` is preferred because port `443` is least likely to be blocked by restrictive ISP or corporate firewalls; if you need an alternative, browse the [Always Online STUN server list](https://github.com/pradt2/always-online-stun) and choose an entry that does not use port `3478`.)*
 3. **Apply the configuration and issue TLS certificates:**
    ```bash
    aa-bridge-apply
@@ -211,7 +212,7 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
    ```dotenv
    AA_LINE_2_ALIAS=work
    AA_LINE_2_HOST=voiceless.aa.net.uk
-   AA_LINE_2_USER=+44YYYYYYYYYY
+   AA_LINE_2_USERNAME=+44YYYYYYYYYY
    AA_LINE_2_PASSWORD=your_second_aa_password
    AA_LINE_2_ORIGINATOR=
    ```
