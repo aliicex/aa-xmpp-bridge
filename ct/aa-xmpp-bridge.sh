@@ -31,11 +31,6 @@ function update_script() {
   $STD apt-get upgrade -y
   msg_ok "Updated OS Packages"
 
-  msg_info "Updating OS Packages"
-  $STD apt-get update
-  $STD apt-get upgrade -y
-  msg_ok "Updated OS Packages"
-
   msg_info "Updating aa-bridge-apply Helper"
   TMP_INSTALL=$(mktemp)
   TMP_HELPER=$(mktemp)
