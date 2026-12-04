@@ -68,7 +68,7 @@ function update_script() {
   /usr/local/bin/aa-bridge-apply --skip-certbot
   msg_ok "Restarted Services"
 
-  printf '#!/usr/bin/env bash\nbash -c "$(curl -fsSL %s/ct/aa-xmpp-bridge.sh)"\n' "${_CS_DEFAULT_URL}" >/usr/bin/update
+  printf "#!/usr/bin/env bash\nbash -c \"\$(curl -fsSL %s/ct/aa-xmpp-bridge.sh)\"\n" "${_CS_DEFAULT_URL}" >/usr/bin/update
   chmod +x /usr/bin/update
 
   msg_ok "Updated successfully!"
