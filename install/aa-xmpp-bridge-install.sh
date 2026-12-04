@@ -474,7 +474,7 @@ for i in "${!LINE_ALIASES[@]}"; do
       sed -i "s/^tcpbindaddr=.*/tcpbindaddr=0.0.0.0:$LINE_SIP_PORT/" /etc/asterisk/sip.conf
       sed -i '\''s/^allowoverlap=no/allowoverlap=no\nallowguest=no\nqualify=yes/'\'' /etc/asterisk/sip.conf
       sed -i "s/^;bindport=.*/bindport=$LINE_IAX_PORT/; s/^bindport=.*/bindport=$LINE_IAX_PORT/" /etc/asterisk/iax.conf
-      grep -q "^keepalive=no" /etc/asterisk/xmpp.conf || sed -i "/^\[asterisk\]/a keepalive=no" /etc/asterisk/xmpp.conf
+      grep -q "^keepalive=" /etc/asterisk/xmpp.conf || sed -i "/^\[asterisk\]/a keepalive=yes" /etc/asterisk/xmpp.conf
       awk -v jid="$SIP_JID" '\''
         /if not extension:match\("\[\^0-9\]"\) then/ {
           print "                        if not extension:match(\"[^0-9]\") then"
@@ -502,8 +502,8 @@ for i in "${!LINE_ALIASES[@]}"; do
           sleep 1
         done
 
-        sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d" /etc/asterisk/sip.conf
-        sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes" /etc/asterisk/sip.conf
+        sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d; /^keepalive=/d; /^defaultexpiry=/d" /etc/asterisk/sip.conf
+        sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes\nkeepalive=30\ndefaultexpiry=120" /etc/asterisk/sip.conf
         grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
         STUN_CFG="${STUN_SERVER}"
