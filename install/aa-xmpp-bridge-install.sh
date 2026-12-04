@@ -533,6 +533,9 @@ set -euo pipefail
 
 SECRETS_FILE="/etc/aa-xmpp-bridge/secrets.env"
 STATE_FILE="/run/aa-bridge-health.state"
+COUNT_FILE="/run/aa-bridge-health.counts"
+FAIL_THRESHOLD=2
+
 [[ -f "$SECRETS_FILE" ]] || exit 0
 
 set -a
@@ -571,35 +574,58 @@ asyncio.run(main())
 PY
 }
 
-ISSUES=()
+# Load previous consecutive failure counts
+declare -A PREV_COUNTS=()
+if [[ -f "$COUNT_FILE" ]]; then
+  while IFS=$'\t' read -r k v; do
+    [[ -n "$k" && "$v" =~ ^[0-9]+$ ]] && PREV_COUNTS["$k"]="$v"
+  done < "$COUNT_FILE"
+fi
+
+declare -A NEW_COUNTS=()
+CONFIRMED_ISSUES=()
+
+record_failure() {
+  local key="$1"
+  local msg="$2"
+  local count=$(( ${PREV_COUNTS["$key"]:-0} + 1 ))
+  NEW_COUNTS["$key"]="$count"
+  if (( count >= FAIL_THRESHOLD )); then
+    CONFIRMED_ISSUES+=("$msg")
+  fi
+}
 
 for svc in prosody coturn sms-xmpp-bridge; do
-  systemctl is-active --quiet "$svc" || ISSUES+=("Service down: $svc")
+  if ! systemctl is-active --quiet "$svc"; then
+    record_failure "svc:${svc}" "Service down: $svc"
+  fi
 done
 
 if systemctl list-unit-files cloudflared.service | grep -q enabled; then
-  systemctl is-active --quiet cloudflared || ISSUES+=("Service down: cloudflared")
+  if ! systemctl is-active --quiet cloudflared; then
+    record_failure "svc:cloudflared" "Service down: cloudflared"
+  fi
 fi
 
 mapfile -t ALIASES < <(compgen -v | sed -nE 's/^AA_LINE_[0-9]+_ALIAS$/&/p' | while read -r v; do echo "${!v}"; done)
 for alias in "${ALIASES[@]}"; do
   cname="cheogram-sip-${alias}"
   if ! docker ps --format '{{.Names}}' | grep -qx "$cname"; then
-    ISSUES+=("Container down: $cname")
+    record_failure "container:${cname}" "Container down: $cname"
     continue
   fi
   if ! docker exec "$cname" asterisk -rx "sip show registry" 2>/dev/null | grep -q "Registered"; then
-    ISSUES+=("SIP trunk unregistered on $cname")
+    record_failure "sip:${cname}" "SIP trunk unregistered on $cname"
   fi
   if ! docker exec "$cname" asterisk -rx "xmpp show connections" 2>/dev/null | grep -q "Connected"; then
-    ISSUES+=("XMPP component disconnected on $cname")
+    record_failure "xmpp:${cname}" "XMPP component disconnected on $cname"
   fi
 done
 
 # Check root disk usage (alert at >= 85%)
 DISK_PCT=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
 if [[ -n "$DISK_PCT" ]] && (( DISK_PCT >= 85 )); then
-  ISSUES+=("High disk usage on /: ${DISK_PCT}%")
+  record_failure "disk:root" "High disk usage on /: ${DISK_PCT}%"
 fi
 
 # Check Let's Encrypt certificate expiry (alert if expiring within 14 days)
@@ -607,14 +633,20 @@ CERT_FILE="/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem"
 if [[ -f "$CERT_FILE" ]]; then
   if ! openssl x509 -checkend 1209600 -noout -in "$CERT_FILE" >/dev/null 2>&1; then
     EXPIRY_DATE=$(openssl x509 -enddate -noout -in "$CERT_FILE" 2>/dev/null | cut -d= -f2)
-    ISSUES+=("TLS certificate expiring soon (${EXPIRY_DATE:-unknown})")
+    record_failure "cert:${SIP_DOMAIN}" "TLS certificate expiring soon (${EXPIRY_DATE:-unknown})"
   fi
 else
-  ISSUES+=("TLS certificate missing: $CERT_FILE")
+  record_failure "cert:${SIP_DOMAIN}" "TLS certificate missing: $CERT_FILE"
 fi
 
-if ((${#ISSUES[@]} > 0)); then
-  REPORT=$(printf "• %s\n" "${ISSUES[@]}")
+# Persist updated failure counts (clears any check that passed this run)
+: > "$COUNT_FILE"
+for k in "${!NEW_COUNTS[@]}"; do
+  printf "%s\t%s\n" "$k" "${NEW_COUNTS[$k]}" >> "$COUNT_FILE"
+done
+
+if ((${#CONFIRMED_ISSUES[@]} > 0)); then
+  REPORT=$(printf "• %s\n" "${CONFIRMED_ISSUES[@]}")
   PREV_REPORT=""
   [[ -f "$STATE_FILE" ]] && PREV_REPORT=$(cat "$STATE_FILE")
   if [[ "$REPORT" != "$PREV_REPORT" ]]; then
