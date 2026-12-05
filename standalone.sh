@@ -56,9 +56,12 @@ if [[ -f /etc/aa-xmpp-bridge/secrets.env ]]; then
     source <(curl -fsSL "${CORE_URL}/lib/tools.func")
     color
 
-    # Neutralize LXC-only functions called inside update_script()
+    # Neutralize LXC-only functions invoked dynamically by eval'd update_script()
+    # shellcheck disable=SC2329
     header_info() { echo -e "${BL}Updating ${APP}...${CL}"; }
+    # shellcheck disable=SC2329
     check_container_storage() { :; }
+    # shellcheck disable=SC2329
     check_container_resources() { :; }
 
     # Extract update_script() from ct/aa-xmpp-bridge.sh and strip /usr/bin/update creation
@@ -96,6 +99,7 @@ FUNCTIONS_CONTENT+='setting_up_container() { :; }'
 FUNCTIONS_CONTENT+=$'\n'
 FUNCTIONS_CONTENT+='motd_ssh() { msg_ok "Skipped LXC SSH/MOTD overrides (standalone host)"; }'
 FUNCTIONS_CONTENT+=$'\n'
+# shellcheck disable=SC2016
 FUNCTIONS_CONTENT+='customize() {
   printf "#!/usr/bin/env bash\nbash -c \"\$(curl -fsSL %s/standalone.sh)\" -- --update\n" "'"${REPO_URL}"'" >/usr/local/bin/aa-bridge-update
   chmod +x /usr/local/bin/aa-bridge-update
