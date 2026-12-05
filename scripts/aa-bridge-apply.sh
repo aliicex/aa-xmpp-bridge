@@ -180,6 +180,7 @@ LUA
 echo "==> Writing Prosody configuration for ${#LINE_ALIASES[@]} line(s)..."
 cat <<PROSODY >/etc/prosody/prosody.cfg.lua
 admins = { "${TARGET_USER_JID}" }
+pidfile = "/run/prosody/prosody.pid"
 
 plugin_paths = { "/usr/local/lib/prosody-modules" }
 
@@ -187,7 +188,7 @@ modules_enabled = {
     "roster"; "saslauth"; "tls"; "dialback"; "disco";
     "carbons"; "pep"; "private"; "blocklist"; "vcard4";
     "version"; "uptime"; "time"; "ping"; "register";
-    "admin_adhoc"; "s2s"; "external_services";
+    "admin_adhoc"; "s2s"; "external_services"; "posix";
 }
 
 c2s_require_encryption = true
