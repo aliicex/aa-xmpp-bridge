@@ -477,7 +477,7 @@ for i in "${!LINE_ALIASES[@]}"; do
       grep -q "^keepalive=" /etc/asterisk/xmpp.conf || sed -i "/^\[asterisk\]/a keepalive=yes" /etc/asterisk/xmpp.conf
       awk -v jid="$SIP_JID" '\''
         /if not extension:match\("\[\^0-9\]"\) then/ {
-          print "                        if not extension:match(\"[^0-9]\") then"
+          print "                        if not extension:match(\"[^0-9+]\") then"
           print "                                extension = \"" jid "\""
           print "                        end"
           skip=1; depth=1; next
@@ -503,7 +503,8 @@ for i in "${!LINE_ALIASES[@]}"; do
         done
 
         sed -i "/^externaddr=/d; /^localnet=/d; /^nat=/d; /^icesupport=/d; /^keepalive=/d; /^defaultexpiry=/d" /etc/asterisk/sip.conf
-        sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.0.0.0\nnat=force_rport,comedia\nicesupport=yes\nkeepalive=30\ndefaultexpiry=120" /etc/asterisk/sip.conf
+        sed -i "/^\[general\]/a externaddr=$PUBLIC_IPV4\nlocalnet=$LOCAL_SUBNET\nlocalnet=172.17.0.0/255.255.0.0\nlocalnet=127.0.0.0/255.255.0.0\nnat=force_rport,comedia\nicesupport=yes\nkeepalive=30\ndefaultexpiry=120" /etc/asterisk/sip.conf
+        sed -i -E 's|^(register => ([^:]+):.*)/.*|\1/\2|' /etc/asterisk/sip.conf
         grep -q "^qualify=yes" /etc/asterisk/sip.conf || echo "qualify=yes" >> /etc/asterisk/sip.conf
 
         STUN_CFG="${STUN_SERVER}"

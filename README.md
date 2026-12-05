@@ -64,12 +64,21 @@ Forward the following ports from your router to the Proxmox LXC container's LAN 
 
 | Port(s) | Protocol | Service |
 | :--- | :--- | :--- |
+| `5060`, `5062`, ... | UDP | Asterisk SIP signaling (`5060` for Line 1, incrementing by `+2` per additional line) |
 | `5269` | TCP | Prosody XMPP server-to-server (s2s) federation |
 | `3478` | TCP & UDP | `coturn` STUN / TURN |
 | `5349` | TCP | `coturn` TURNS (TLS) |
 | `10000–19999` | UDP | Asterisk RTP / SRTP voice media (`1,000` ports per configured line, up to 10 lines) |
 | `20000–25000` | UDP | `coturn` TURN media relay range |
 | `80` | TCP | Let's Encrypt HTTP-01 challenge *(not needed if using `CF_DNS_API_TOKEN`)* |
+
+> **Multi-Line Port Allocation:**
+> Each configured `AA_LINE_<N>` container binds to dedicated sequential ports:
+> * **SIP Signaling (UDP):** Starts at `5060` for Line 1 (`personal`) and increments by **2** for each additional line (`5060`, `5062`, `5064`, etc.). Forward each active SIP port individually on your router rather than opening a range.
+> * **RTP Media (UDP):** Allocates **1,000 ports** per line starting at `10000` (`10000–10999` for Line 1, `11000–11999` for Line 2, etc.). Forwarding `10000–19999` covers up to 10 lines.
+>
+> **Tip:** Disable **SIP ALG** on your router so it does not rewrite `Contact` headers or drop inbound `INVITE` packets.
+
 
 ### 4. Cloudflare Tunnel (for Inbound SMS Webhooks)
 Because `cloudflared` runs inside the container and binds the SMS webhook to `127.0.0.1:8080`, you do not need to expose port `8080` on your router:
