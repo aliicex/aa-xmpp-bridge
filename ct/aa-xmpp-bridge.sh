@@ -65,6 +65,9 @@ function update_script() {
   msg_ok "Pulled Latest Image"
 
   msg_info "Reapplying Configuration & Restarting All Services"
+  if [[ -f /opt/aa-xmpp-bridge/scripts/aa-bridge-apply.sh ]]; then
+    install -m 0755 /opt/aa-xmpp-bridge/scripts/aa-bridge-apply.sh /usr/local/bin/aa-bridge-apply
+  fi
   /usr/local/bin/aa-bridge-apply --skip-certbot
   msg_ok "Restarted Services"
 
