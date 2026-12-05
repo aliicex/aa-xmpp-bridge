@@ -59,25 +59,30 @@ Choose a base subdomain for your gateway (for example, `sip.example.co.uk`) and 
 
 *(Note: Ensure Cloudflare proxy / "orange cloud" is **disabled / DNS-only** on the `A` and `CNAME` records. Cloudflare's HTTP proxy will block XMPP `5269` and UDP voice traffic.)*
 
-### 3. Router Port Forwarding
+### 3. Router Port Forwarding & Firewall Hardening
 Forward the following ports from your router to the Proxmox LXC container's LAN IP:
 
-| Port(s) | Protocol | Service |
-| :--- | :--- | :--- |
-| `5060`, `5062`, ... | UDP | Asterisk SIP signaling (`5060` for Line 1, incrementing by `+2` per additional line) |
-| `5269` | TCP | Prosody XMPP server-to-server (s2s) federation |
-| `3478` | TCP & UDP | `coturn` STUN / TURN |
-| `5349` | TCP | `coturn` TURNS (TLS) |
-| `10000–19999` | UDP | Asterisk RTP / SRTP voice media (`1,000` ports per configured line, up to 10 lines) |
-| `20000–25000` | UDP | `coturn` TURN media relay range |
-| `80` | TCP | Let's Encrypt HTTP-01 challenge *(not needed if using `CF_DNS_API_TOKEN`)* |
+| Port(s) | Protocol | Source IP Restriction | Service |
+| :--- | :--- | :--- | :--- |
+| `5060`, `5062`, ... | UDP | **AAISP SIP Ranges only** *(see below)* | Asterisk SIP signaling (`5060` for Line 1, incrementing by `+2` per additional line) |
+| `5269` | TCP | Any | Prosody XMPP server-to-server (s2s) federation |
+| `3478` | TCP & UDP | Any | `coturn` STUN / TURN |
+| `5349` | TCP | Any | `coturn` TURNS (TLS) |
+| `10000–19999` | UDP | Any | Asterisk RTP / SRTP voice media (`1,000` ports per configured line, up to 10 lines) |
+| `20000–25000` | UDP | Any | `coturn` TURN media relay range |
+| `80` | TCP | Any | Let's Encrypt HTTP-01 challenge *(not needed if using `CF_DNS_API_TOKEN`)* |
 
 > **Multi-Line Port Allocation:**
 > Each configured `AA_LINE_<N>` container binds to dedicated sequential ports:
 > * **SIP Signaling (UDP):** Starts at `5060` for Line 1 (`personal`) and increments by **2** for each additional line (`5060`, `5062`, `5064`, etc.). Forward each active SIP port individually on your router rather than opening a range.
 > * **RTP Media (UDP):** Allocates **1,000 ports** per line starting at `10000` (`10000–10999` for Line 1, `11000–11999` for Line 2, etc.). Forwarding `10000–19999` covers up to 10 lines.
 >
-> **Tip:** Disable **SIP ALG** on your router so it does not rewrite `Contact` headers or drop inbound `INVITE` packets.
+> **Router Best Practices:**
+> * **Disable SIP ALG / SIP Conntrack:** Turn off SIP ALG (or SIP conntrack modules on UniFi gateways) so your router does not rewrite SIP `Contact` headers or drop inbound `INVITE` packets.
+> * **Restrict SIP Ports (`5060`, `5062`, ...) to AAISP:** To block automated SIP scanners at your router while allowing all AAISP VoIP gateways, restrict the source IP on your SIP port forwards to the official [AAISP VoIP Firewall](https://support.aa.net.uk/VoIP_Firewall) ranges, which are currently:
+>   * **IPv4:** `81.187.30.0/24` (`81.187.30.110–81.187.30.119`), `90.155.3.0/24`, and `90.155.103.0/24`
+>   * **IPv6** *(if enabled)*: `2001:8b0:0:30::5060:0/112` and `2001:8b0:5060::/48`
+  > * **Optional — Lock Outbound Registration IP:** If you only ever register from a single static public IP (and never connect remote SIP handsets or mobile SIP apps directly to `voiceless.aa.net.uk`), you can restrict each SIP login's **IP access list** in the AAISP Control Pages (`https://aa.net.uk`) to that static IP (see [AAISP VoIP Security](https://support.aa.net.uk/VoIP_Security)). Leave this unset if you want to register backup SIP clients from other networks or mobile data.
 
 
 ### 4. Cloudflare Tunnel (for Inbound SMS Webhooks)
