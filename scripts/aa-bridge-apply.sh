@@ -182,6 +182,11 @@ cat <<PROSODY >/etc/prosody/prosody.cfg.lua
 admins = { "${TARGET_USER_JID}" }
 pidfile = "/run/prosody/prosody.pid"
 
+ssl = {
+    certificate = "/etc/letsencrypt/live/${SIP_DOMAIN}/fullchain.pem";
+    key = "/etc/letsencrypt/live/${SIP_DOMAIN}/privkey.pem";
+}
+
 plugin_paths = { "/usr/local/lib/prosody-modules" }
 
 modules_enabled = {
@@ -261,6 +266,9 @@ done
 
 prosodyctl --root cert import /etc/letsencrypt/live
 systemctl enable -q --now prosody
+chgrp -R prosody /etc/letsencrypt/live /etc/letsencrypt/archive
+chmod 750 /etc/letsencrypt/live /etc/letsencrypt/archive
+find /etc/letsencrypt/archive -name 'privkey*.pem' -exec chmod 640 {} +
 systemctl restart prosody
 
 echo "==> Writing coturn configuration..."
