@@ -1,8 +1,8 @@
 # AAISP Voice & SMS to XMPP Bridge (`aa-xmpp-bridge`)
 
-A Proxmox VE [`community-scripts`](https://github.com/community-scripts)-compatible LXC installer that deploys a self-hosted **multi-line XMPP/Jingle-to-SIP voice and SMS gateway** for **Andrews & Arnold (AAISP)** VoIP lines.
+A [`community-scripts`](https://github.com/community-scripts)-compatible installer (supporting both **Proxmox VE LXC containers** and **standalone Debian/Ubuntu VPS or bare-metal servers**) that deploys a self-hosted **multi-line XMPP/Jingle-to-SIP voice and SMS gateway** for **Andrews & Arnold (AAISP)** VoIP lines.
 
-By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN relay, **[`cheogram-sip`](https://singpolyma.net)** (Asterisk Jingle-to-SIP bridge), an asynchronous Python SMS bridge (`slixmpp`, `aiohttp`, `phonenumbers`), and **`cloudflared`** inside a single Debian 13 LXC container, each UK contact gets a **single unified chat thread** in **Cheogram** (for example, `+447700900000@personal.sip.example.co.uk` or `+442079460000@personal.sip.example.co.uk`). You can send and receive SMS messages as well as make and receive native phone calls inside the exact same conversation, without migrating your primary XMPP account or keeping a separate SIP app installed.
+By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN relay, **[`cheogram-sip`](https://sip.cheogram.com/)** (Asterisk Jingle-to-SIP bridge), an asynchronous Python SMS bridge (`slixmpp`, `aiohttp`, `phonenumbers`), and **`cloudflared`** on a single Debian 13 (or Debian 12 / Ubuntu 24.04+) host, each UK contact gets a **single unified chat thread** in **Cheogram** (for example, `+447700900000@personal.sip.example.co.uk` or `+442079460000@personal.sip.example.co.uk`). You can send and receive SMS messages as well as make and receive native phone calls inside the exact same conversation, without migrating your primary XMPP account or keeping a separate SIP app installed.
 
 ---
 
@@ -24,7 +24,7 @@ By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN 
                                                                       │ XMPP Federation (s2s:5269)
                                                                       ▼
 ┌───────────────────┐   SIP / RTP (UDP)       ┌───────────────────────────────────────────────┐
-│  AAISP VoIP       │ ◄─────────────────────► │  Proxmox LXC (aa-xmpp-bridge)                 │
+│  AAISP VoIP       │ ◄─────────────────────► │  Host / Proxmox LXC (aa-xmpp-bridge)          │
 │  voiceless.aa.    │                         │  • Prosody (<alias>.<SIP_DOMAIN>)             │
 │  net.uk           │                         │    └─ mod_unified_pstn (routes voice & SMS)    │
 └───────────────────┘                         │  • cheogram-sip-<alias> (1 container/line)    │
@@ -68,11 +68,11 @@ Choose a base subdomain for your gateway (for example, `sip.example.co.uk`) and 
 *(Note: Ensure Cloudflare proxy / "orange cloud" is **disabled / DNS-only** on the `A` and `CNAME` records. Cloudflare's HTTP proxy will block XMPP `5269` and UDP voice traffic.)*
 
 ### 3. Router Port Forwarding & Firewall Hardening
-Forward the following ports from your router to the Proxmox LXC container's LAN IP:
+Forward the following ports on your router (or allow them in your VPS cloud firewall / `ufw`) to your Proxmox LXC container's LAN IP or VPS public interface:
 
 | Port(s) | Protocol | Source IP Restriction | Service |
 | :--- | :--- | :--- | :--- |
-| `5060`, `5062`, ... | UDP | **AAISP SIP Ranges only** *(see below)* | Asterisk SIP signaling (`5060` for Line 1, incrementing by `+2` per additional line) |
+| `5060`, `5062`, ... | UDP | **AAISP SIP Ranges only** *(see below)* | Asterisk SIP signalling (`5060` for Line 1, incrementing by `+2` per additional line) |
 | `5269` | TCP | Any | Prosody XMPP server-to-server (s2s) federation |
 | `3478` | TCP & UDP | Any | `coturn` STUN / TURN |
 | `5349` | TCP | Any | `coturn` TURNS (TLS) |
@@ -82,57 +82,70 @@ Forward the following ports from your router to the Proxmox LXC container's LAN 
 
 > **Multi-Line Port Allocation:**
 > Each configured `AA_LINE_<N>` container binds to dedicated sequential ports:
-> * **SIP Signaling (UDP):** Starts at `5060` for Line 1 (`personal`) and increments by **2** for each additional line (`5060`, `5062`, `5064`, etc.). Forward each active SIP port individually on your router rather than opening a range.
-> * **RTP Media (UDP):** Allocates **1,000 ports** per line starting at `10000` (`10000–10999` for Line 1, `11000–11999` for Line 2, etc.). Forwarding `10000–19999` covers up to 10 lines.
+> * **SIP Signalling (UDP):** Starts at `5060` for Line 1 (`personal`) and increments by **2** for each additional line (`5060`, `5062`, `5064`, etc.). Forward/allow each active SIP port individually rather than opening a range.
+> * **RTP Media (UDP):** Allocates **1,000 ports** per line starting at `10000` (`10000–10999` for Line 1, `11000–11999` for Line 2, etc.). Allowing `10000–19999` covers up to 10 lines.
 >
-> **Router Best Practices:**
-> * **Disable SIP ALG / SIP Conntrack:** Turn off SIP ALG (or SIP conntrack modules on UniFi gateways) so your router does not rewrite SIP `Contact` headers or drop inbound `INVITE` packets.
-> * **Restrict SIP Ports (`5060`, `5062`, ...) to AAISP:** To block automated SIP scanners at your router while allowing all AAISP VoIP gateways, restrict the source IP on your SIP port forwards to the official [AAISP VoIP Firewall](https://support.aa.net.uk/VoIP_Firewall) ranges, which are currently:
+> **Router & Firewall Best Practices:**
+> * **Disable SIP ALG / SIP Conntrack:** If behind NAT, turn off SIP ALG (or SIP conntrack modules on UniFi gateways) so your router does not rewrite SIP `Contact` headers or drop inbound `INVITE` packets.
+> * **Restrict SIP Ports (`5060`, `5062`, ...) to AAISP:** To block automated SIP scanners while allowing all AAISP VoIP gateways, restrict the source IP on your SIP rules to the official [AAISP VoIP Firewall](https://support.aa.net.uk/VoIP_Firewall) ranges, which are currently:
 >   * **IPv4:** `81.187.30.0/24` (`81.187.30.110–81.187.30.119`), `90.155.3.0/24`, and `90.155.103.0/24`
 >   * **IPv6** *(if enabled)*: `2001:8b0:0:30::5060:0/112` and `2001:8b0:5060::/48`
-  > * **Optional — Lock Outbound Registration IP:** If you only ever register from a single static public IP (and never connect remote SIP handsets or mobile SIP apps directly to `voiceless.aa.net.uk`), you can restrict each SIP login's **IP access list** in the AAISP Control Pages (`https://aa.net.uk`) to that static IP (see [AAISP VoIP Security](https://support.aa.net.uk/VoIP_Security)). Leave this unset if you want to register backup SIP clients from other networks or mobile data.
-
+> * **Optional — Lock Outbound Registration IP:** If you only ever register from a single static public IP (and never connect remote SIP handsets or mobile SIP apps directly to `voiceless.aa.net.uk`), you can restrict each SIP login's **IP access list** in the AAISP Control Pages (`https://control.aa.net.uk/`) to that static IP (see [AAISP VoIP Security](https://support.aa.net.uk/VoIP_Security)). Leave this unset if you want to register backup SIP clients from other networks or mobile data.
 
 ### 4. Cloudflare Tunnel (for Inbound SMS Webhooks)
-Because `cloudflared` runs inside the container and binds the SMS webhook to `127.0.0.1:8080`, you do not need to expose port `8080` on your router:
+Because `cloudflared` runs locally and binds the SMS webhook to `127.0.0.1:8080`, you do not need to expose port `8080` publicly:
 1. Sign in to the [Cloudflare Zero Trust Dashboard](https://dash.cloudflare.com/) and go to **Networks** > **Tunnels**.
 2. Select **Create a tunnel**, choose **Cloudflared** and name it (for example, `aa-xmpp-bridge`).
-3. Copy the connector token shown on the installation page to enter during the Proxmox LXC setup.
+3. Copy the connector token shown on the installation page to enter during setup.
 4. Add a **Published application** route:
    * **Subdomain:** `sms`
    * **Domain:** `example.co.uk`
-   * **Path:** `webhook` (recommended, so only `/webhook` is routed to the container)
+   * **Path:** `webhook` (recommended, so only `/webhook` is routed to the service)
    * **Service type:** `HTTP`
    * **URL:** `http://127.0.0.1:8080`
 
-Do not place a Cloudflare Access login policy in front of `https://example.co.uk`, as AAISP's automated webhook requests cannot complete interactive authentication.
+Do not place a Cloudflare Access login policy in front of `https://sms.example.co.uk/webhook`, as AAISP's automated webhook requests cannot complete interactive authentication.
 
 ---
 
-## Installation (Proxmox VE)
+## Installation
 
-Run the following command in your **Proxmox VE host shell** to create and provision the Debian 13 LXC container:
+You can deploy **AA-XMPP-Bridge** either as an isolated **Proxmox VE LXC container** or directly onto a **Debian / Ubuntu VPS or bare-metal server**.
+
+### Option 1: Proxmox VE (LXC Container)
+
+Run the following command in your **Proxmox VE host shell** to create and provision a Debian 13 LXC container:
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/aliicex/aa-xmpp-bridge/main/ct/aa-xmpp-bridge.sh)"
 ```
 
-During installation:
-* Random internal secrets (`SIP_COMPONENT_SECRET`, `ASTERISK_COMPONENT_SECRET`, `SMS_COMPONENT_SECRET`, `TURN_SECRET`, and `WEBHOOK_TOKEN`) are generated and saved to `/etc/aa-xmpp-bridge/secrets.env`.
-* You will be prompted for your Cloudflare Tunnel token. Press **Enter** to skip this step and run `cloudflared service install <TOKEN>` later if preferred.
-
-### Container Specifications
+#### Container Specifications
 * **OS:** Debian 13 (unprivileged LXC with `nesting=1` enabled for Docker)
 * **Resources:** 2 vCPU, 1536 MB RAM, 10 GB Disk
+
+### Option 2: VPS / Bare Metal (Debian or Ubuntu)
+
+Run the following command as `root` on a fresh **Debian 13** (or Debian 12 / Ubuntu 24.04+) server:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/aliicex/aa-xmpp-bridge/main/standalone.sh)"
+```
+
+### What Happens During Installation
+* Random internal secrets (`SIP_COMPONENT_SECRET`, `ASTERISK_COMPONENT_SECRET`, `SMS_COMPONENT_SECRET`, `TURN_SECRET`, and `WEBHOOK_TOKEN`) are generated and saved to `/etc/aa-xmpp-bridge/secrets.env`.
+* You will be prompted for your Cloudflare Tunnel token. Press **Enter** to skip this step and run `cloudflared service install <TOKEN>` later if preferred.
 
 ---
 
 ## Post-Install Configuration
 
-1. **Enter the newly created container** from your Proxmox host:
-   ```bash
-   pct enter <CTID>
-   ```
+1. **Access the environment:**
+   * **Proxmox VE:** Enter the newly created container from your Proxmox host:
+     ```bash
+     pct enter <CTID>
+     ```
+   * **VPS / Bare Metal:** You are already in the target shell.
 
 2. **Edit `/etc/aa-xmpp-bridge/secrets.env`:**
    ```bash
@@ -167,11 +180,12 @@ During installation:
    # AA_LINE_2_HOST=voiceless.aa.net.uk
    # AA_LINE_2_USERNAME=+44YYYYYYYYYY
    # AA_LINE_2_PASSWORD=your_second_aa_password
-   # AA_LINE_2_NUMBER=+44XXXXXXXXXX
-   # AA_LINE_2_ORIGINATOR=+44YYYYYYYYYY
+   # AA_LINE_2_NUMBER=+44YYYYYYYYYY
+   # AA_LINE_2_ORIGINATOR=
    ```
 
-*(Note: `STUN_SERVER` intentionally avoids port `3478` so Asterisk's Jingle ICE discovery never conflicts with your local `coturn` service listening on `3478` inside the same container. `stun.nextcloud.com:443` is preferred because port `443` is least likely to be blocked by restrictive ISP or corporate firewalls; if you need an alternative, browse the [Always Online STUN server list](https://github.com/pradt2/always-online-stun) and choose an entry that does not use port `3478`.)*
+   *(Note: `STUN_SERVER` intentionally avoids port `3478` so Asterisk's Jingle ICE discovery never conflicts with your local `coturn` service listening on `3478` on the same host. `stun.nextcloud.com:443` is preferred because port `443` is least likely to be blocked by restrictive ISP or corporate firewalls; if you need an alternative, browse the [Always Online STUN server list](https://github.com/pradt2/always-online-stun) and choose an entry that does not use port `3478`.)*
+
 3. **Apply the configuration and issue TLS certificates:**
    ```bash
    aa-bridge-apply
@@ -179,7 +193,7 @@ During installation:
    This obtains Let's Encrypt SAN certificates for all configured lines, configures Prosody and `coturn`, imports TLS certificates, starts an isolated `cheogram-sip-<alias>` container per line, and restarts `sms-xmpp-bridge`.
 
 4. **Configure the AAISP Control Pages:**
-   Sign in to the [AAISP Control Pages](https://aa.net.uk) and open the VoIP settings for each configured number:
+   Sign in to the [AAISP Control Pages](https://control.aa.net.uk) and open the VoIP settings for each configured number:
    * Set the **Inbound SMS Target** to:
      ```text
      https://sms.example.co.uk/webhook?token=YOUR_WEBHOOK_TOKEN
@@ -224,7 +238,7 @@ Send any of these commands directly to the root gateway JID (`<alias>.<SIP_DOMAI
 
 ## Adding Additional Lines (Multi-Line Setup)
 
-You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC container:
+You can host multiple AAISP lines (`personal`, `work`, etc.) on the same host:
 
 1. **Add DNS SRV records** for the new alias (for example, `work`):
    * `_xmpp-server._tcp.work.sip.example.co.uk` -> `0 5 5269 sip.example.co.uk.`
@@ -236,22 +250,24 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
    AA_LINE_2_HOST=voiceless.aa.net.uk
    AA_LINE_2_USERNAME=+44YYYYYYYYYY
    AA_LINE_2_PASSWORD=your_second_aa_password
+   AA_LINE_2_NUMBER=+44YYYYYYYYYY
    AA_LINE_2_ORIGINATOR=
    ```
-   *(If the second number is a presentation number sharing the same AAISP VoIP login as Line 1, enter Line 1's `USER` and `PASSWORD` and set `AA_LINE_2_ORIGINATOR` to the second number.)*
+   *(If the second number is a presentation number sharing the same AAISP VoIP login as Line 1, enter Line 1's `USERNAME` and `PASSWORD` and set `AA_LINE_2_ORIGINATOR` to the second number.)*
 3. **Reapply the configuration** to expand the TLS certificate, update Prosody, start the additional `cheogram-sip-<alias>` container and reload the SMS bridge:
    ```bash
    aa-bridge-apply
    ```
-4. **Configure the AAISP Control Pages:** Set the new number's **Inbound SMS Target** to the same `https://example.co.uk` URL.
+4. **Configure the AAISP Control Pages:** Set the new number's **Inbound SMS Target** to the same `https://sms.example.co.uk/webhook?token=YOUR_WEBHOOK_TOKEN` URL.
 5. **Register in Cheogram:** Start a new chat with `work.sip.example.co.uk` and enable its Calling Account in Android's Phone settings.
 
 ---
 
 ## Maintenance, Updates and Diagnostics
 
-* **Update container, pull latest `cheogram-sip` image and deploy latest SMS bridge release:**
-  Run `update` inside the LXC shell (or via Proxmox VE's update command), which executes `update_script` in `ct/aa-xmpp-bridge.sh`.
+* **Update OS packages, pull latest `cheogram-sip` image and deploy latest SMS bridge release:**
+  * **Proxmox VE (LXC):** Run `update` inside the container shell (or via Proxmox VE's update command), which executes `update_script` in `ct/aa-xmpp-bridge.sh`.
+  * **VPS / Bare Metal:** Run `aa-bridge-update` as `root` (or re-run `standalone.sh`).
 * **Reapply changes after editing `secrets.env`:**
   ```bash
   aa-bridge-apply
@@ -279,7 +295,6 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) inside the same LXC
   docker exec cheogram-sip-<alias> cat /etc/asterisk/rtp.conf
   docker exec cheogram-sip-<alias> asterisk -rx "core show channels"
   ```
-
 
 ---
 

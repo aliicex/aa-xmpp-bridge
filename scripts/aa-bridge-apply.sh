@@ -78,8 +78,12 @@ fi
 PRIMARY_IFACE="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')"
 LOCAL_IPV4="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}')"
 LOCAL_SUBNET="$(ip -4 route show dev "$PRIMARY_IFACE" proto kernel scope link | awk '{print $1; exit}')"
+if [[ -z "$LOCAL_SUBNET" && -n "$LOCAL_IPV4" ]]; then
+  LOCAL_SUBNET="$(ip -4 -o addr show dev "$PRIMARY_IFACE" scope global | awk '{print $4; exit}')"
+  LOCAL_SUBNET="${LOCAL_SUBNET:-${LOCAL_IPV4}/32}"
+fi
 if [[ -z "$LOCAL_IPV4" || -z "$LOCAL_SUBNET" ]]; then
-  echo "Error: Could not detect LXC LAN IPv4 or subnet." >&2
+  echo "Error: Could not detect host IPv4 or subnet." >&2
   exit 1
 fi
 

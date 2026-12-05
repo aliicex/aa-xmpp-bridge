@@ -35,13 +35,40 @@ jobs:
         run: python -m pytest -v
 
   shellcheck:
-    name: Lint Proxmox Scripts (ShellCheck)
+    name: Lint & Smoke-Test Shell Scripts
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run ShellCheck on ct/, install/, and scripts/
+      - name: Run ShellCheck on standalone.sh, ct/, install/, and scripts/
         run: |
-          shellcheck -x -e SC1090,SC1091,SC2034,SC2154 ct/*.sh install/*.sh scripts/*.sh
+          shellcheck -x -e SC1090,SC1091,SC2034,SC2154 standalone.sh ct/*.sh install/*.sh scripts/*.sh
+
+      - name: Syntax check and standalone.sh guard smoke tests
+        run: |
+          for script in standalone.sh ct/*.sh install/*.sh scripts/*.sh; do
+            bash -n "$script"
+          done
+
+          # 1. Verify non-root guard exits with status 1 and expected error
+          set +e
+          out="$(bash standalone.sh 2>&1)"
+          rc=$?
+          set -e
+          [[ $rc -eq 1 ]] || { echo "Expected exit code 1 for non-root, got $rc"; exit 1; }
+          [[ "$out" == *"run this script as root"* ]] || { echo "Unexpected output: $out"; exit 1; }
+
+          # 2. Verify Proxmox (pct) detection guard works under fakeroot
+          tmpbin="$(mktemp -d)"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${tmpbin}/pct"
+          chmod +x "${tmpbin}/pct"
+
+          set +e
+          out="$(PATH="${tmpbin}:${PATH}" fakeroot bash standalone.sh 2>&1)"
+          rc=$?
+          set -e
+          rm -rf "$tmpbin"
+          [[ $rc -eq 1 ]] || { echo "Expected exit code 1 when pct is present, got $rc"; exit 1; }
+          [[ "$out" == *"Proxmox host detected"* ]] || { echo "Unexpected output: $out"; exit 1; }
