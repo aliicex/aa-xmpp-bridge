@@ -42,6 +42,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run ShellCheck on ct/ and install/ scripts
+      - name: Run ShellCheck on ct/, install/, and scripts/
         run: |
           shellcheck -x -e SC1090,SC1091,SC2034,SC2154 ct/*.sh install/*.sh scripts/*.sh
