@@ -91,9 +91,9 @@ elif [[ -n "$PUBLIC_IPV6" ]]; then
   COTURN_EXT_IPV6="external-ip=${PUBLIC_IPV6}"
 fi
 
-CERT_DOMAINS=(-d "$SIP_DOMAIN" -d "$TURN_DOMAIN")
+CERT_DOMAINS=(-d "$SIP_DOMAIN" -d "$TURN_DOMAIN" -d "alerts-${DEFAULT_LINE:-personal}.${SIP_DOMAIN}")
 for alias_val in "${LINE_ALIASES[@]}"; do
-  CERT_DOMAINS+=(-d "${alias_val}.${SIP_DOMAIN}" -d "asterisk-${alias_val}.${SIP_DOMAIN}")
+  CERT_DOMAINS+=(-d "${alias_val}.${SIP_DOMAIN}" -d "asterisk-${alias_val}.${SIP_DOMAIN}" -d "sms-${alias_val}.${SIP_DOMAIN}")
 done
 
 if [[ "${1:-}" != "--skip-certbot" ]]; then
