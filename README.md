@@ -6,6 +6,14 @@ By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN 
 
 ---
 
+## Screenshots
+
+| Unified SMS + Voice Thread | Gateway Bot Commands (1) | Gateway Bot Commands (2) |
+| :---: | :---: | :---: |
+| <img src="docs/images/cheogram-unified-chat.png" alt="Unified SMS and Voice conversation thread in Cheogram" width="250"> | <img src="docs/images/cheogram-bot-commands-1.png" alt="Cheogram gateway bot command responses (1)" width="250"> | <img src="docs/images/cheogram-bot-commands-2.png" alt="Cheogram gateway bot command responses (2)" width="250"> |
+
+---
+
 ## How It Works
 
 ```text
