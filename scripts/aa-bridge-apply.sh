@@ -124,6 +124,8 @@ echo "==> Installing Prosody unified SMS+Voice routing module..."
 mkdir -p /usr/local/lib/prosody-modules
 cat <<'LUA' >/usr/local/lib/prosody-modules/mod_unified_pstn.lua
 local jid = require "util.jid";
+local st = require "util.stanza";
+local uuid = require "util.uuid";
 
 local host = module:get_host();
 local role = module:get_option_string("unified_role");
@@ -136,10 +138,112 @@ if not role or not peer_host or not allowed_user then
 end
 
 if role == "voice" then
+    local jmi_ns = "urn:xmpp:jingle-message:0";
+    local jingle_ns = "urn:xmpp:jingle:1";
+    local stanza_err_ns = "urn:ietf:params:xml:ns:xmpp-stanzas";
+
+    -- Track pending outbound call stanzas: id -> { caller_bare, ts }
+    local pending_calls = {};
+    -- Deduplicate alerts per caller within a 20s window: caller_bare -> ts
+    local recent_alerts = {};
+
+    local function cleanup_state()
+        local now = os.time();
+        for id, info in pairs(pending_calls) do
+            if (now - info.ts) > 120 then
+                pending_calls[id] = nil;
+            end
+        end
+        for caller, ts in pairs(recent_alerts) do
+            if (now - ts) > 20 then
+                recent_alerts[caller] = nil;
+            end
+        end
+    end
+
+    local function send_missed_call_alert(caller_bare)
+        cleanup_state();
+        local now = os.time();
+        if recent_alerts[caller_bare] and (now - recent_alerts[caller_bare]) <= 20 then
+            module:log("debug", "Suppressing duplicate missed-call alert for %s", caller_bare);
+            return;
+        end
+        recent_alerts[caller_bare] = now;
+
+        local msg = st.message({
+            id = uuid.generate(),
+            type = "chat",
+            from = caller_bare,
+            to = allowed_user
+        }):tag("body"):text("Missed call"):up();
+
+        module:log("info", "Synthesizing missed-call alert from %s to %s", caller_bare, allowed_user);
+        module:send(msg);
+    end
+
+    local function is_offline_error(stanza)
+        local err = stanza:get_child("error");
+        if not err then
+            return false;
+        end
+        return err:get_child("service-unavailable", stanza_err_ns) ~= nil
+            or err:get_child("item-not-found", stanza_err_ns) ~= nil
+            or err:get_child("recipient-unavailable", stanza_err_ns) ~= nil;
+    end
+
+    -- 1. Track outbound Jingle session-initiate IQs and JMI propose messages
+    local function track_outbound_call(event)
+        local stanza = event.stanza;
+        if not stanza.attr.id or jid.bare(stanza.attr.to) ~= allowed_user then
+            return;
+        end
+
+        local is_call_init = false;
+        if stanza.name == "iq" and stanza.attr.type == "set" then
+            local jingle = stanza:get_child("jingle", jingle_ns);
+            if jingle and jingle.attr.action == "session-initiate" then
+                is_call_init = true;
+            end
+        elseif stanza.name == "message" and stanza:get_child("propose", jmi_ns) then
+            is_call_init = true;
+        end
+
+        if is_call_init then
+            cleanup_state();
+            local caller_bare = jid.bare(stanza.attr.from);
+            pending_calls[stanza.attr.id] = {
+                caller_bare = caller_bare,
+                ts = os.time()
+            };
+            module:log("debug", "Tracking outbound call stanza %s (%s) from %s", stanza.attr.id, stanza.name, caller_bare);
+        end
+    end
+
+    -- 2. Intercept error responses when target user has no online Jingle client
+    local function handle_inbound_error(event)
+        local stanza = event.stanza;
+        if stanza.attr.type ~= "error" or not stanza.attr.id then
+            return;
+        end
+        if jid.bare(stanza.attr.from) ~= allowed_user then
+            return;
+        end
+
+        local call_info = pending_calls[stanza.attr.id];
+        if not call_info then
+            return;
+        end
+        pending_calls[stanza.attr.id] = nil;
+
+        if is_offline_error(stanza) then
+            send_missed_call_alert(call_info.caller_bare);
+        end
+    end
+
+    -- 3. Route outbound SMS/chat messages from allowed_user to SMS component
     local function route_outbound(event)
         local stanza = event.stanza;
 
-        local jmi_ns = "urn:xmpp:jingle-message:0";
         for _, name in ipairs({
             "propose", "proceed", "accept", "reject",
             "retract", "finish", "ringing", "left"
@@ -160,9 +264,20 @@ if role == "voice" then
         end
     end
 
+    -- Track outbound Jingle/JMI call initiation stanzas
+    module:hook("route/remote", track_outbound_call, 100);
+
+    -- Catch bounced IQ or message errors returning to the voice component
+    module:hook("iq/bare", handle_inbound_error, 100);
+    module:hook("iq/full", handle_inbound_error, 100);
+    module:hook("message/bare", handle_inbound_error, 200);
+    module:hook("message/full", handle_inbound_error, 200);
+
+    -- Route outbound chat messages to SMS component
     module:hook("message/bare", route_outbound, 100);
     module:hook("message/full", route_outbound, 100);
     module:hook("message/host", route_outbound, 100);
+
 elseif role == "sms" then
     local function route_inbound(event)
         local stanza = event.stanza;
@@ -396,7 +511,6 @@ for i in "${!LINE_ALIASES[@]}"; do
         STUN_HOST="$(getent ahostsv4 "$STUN_FQDN" 2>/dev/null | cut -d" " -f1 | head -n1)"
         STUN_HOST="${STUN_HOST:-$STUN_FQDN}"
         printf "[general]\nrtpstart=%s\nrtpend=%s\nicesupport=true\nstunaddr=%s:%s\n" "$LINE_RTP_START" "$LINE_RTP_END" "$STUN_HOST" "$STUN_PORT" > /etc/asterisk/rtp.conf
-
 
         asterisk -rx "core restart now" >/dev/null 2>&1
       ) &
