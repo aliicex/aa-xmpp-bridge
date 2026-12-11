@@ -367,6 +367,15 @@ def count_queued_sms(line_alias: str) -> int:
     return row[0] if row else 0
 
 
+def is_contact_subscribed(line_alias: str, sender_node: str) -> bool:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM subscribed_contacts WHERE line_alias = ? AND sender_node = ?",
+            (line_alias, sender_node),
+        ).fetchone()
+        return row is not None
+
+
 def mark_contact_subscribed(line_alias: str, sender_node: str) -> bool:
     """Returns True if this is the first time seeing this contact on this line."""
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
