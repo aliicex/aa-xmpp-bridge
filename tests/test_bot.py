@@ -932,7 +932,7 @@ def test_gateway_ack_prefix_clears_unknown_sender_queue(isolated_db):
 
 
 def test_on_receipt_stanza_clears_queued_sms(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
+    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
     line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
     bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
@@ -949,7 +949,7 @@ def test_on_receipt_stanza_clears_queued_sms(isolated_db, monkeypatch):
 
 
 def test_on_receipt_stanza_clears_gateway_ack_probe(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
+    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
     line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
     bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
@@ -966,7 +966,7 @@ def test_on_receipt_stanza_clears_gateway_ack_probe(isolated_db, monkeypatch):
 
 
 def test_on_receipt_stanza_ignores_unauthorized_sender(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
+    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
     line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
     bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
