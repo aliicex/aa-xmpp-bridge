@@ -244,6 +244,9 @@ if role == "voice" then
     -- 3. Route outbound SMS/chat messages AND XEP-0184 delivery receipts to SMS component
     local function route_outbound(event)
         local stanza = event.stanza;
+        if stanza.name ~= "message" then
+            return;
+        end
 
         for _, name in ipairs({
             "propose", "proceed", "accept", "reject",
@@ -260,21 +263,32 @@ if role == "voice" then
 
         local node, to_host, resource = jid.split(stanza.attr.to);
         if to_host == host then
-            -- Route XEP-0184 delivery receipts to SMS component
-            if stanza:get_child("received", receipts_ns) then
-                stanza.attr.to = jid.join(node, peer_host, resource);
-                module:send(stanza);
-                return true;
-            end
-
-            -- Ignore non-body chat states (composing/paused) unless they have a body
-            if not stanza:get_child("body") then
+            local is_receipt = stanza:get_child("received", receipts_ns) ~= nil;
+            if not is_receipt and not stanza:get_child("body") then
                 return;
             end
 
-            stanza.attr.to = jid.join(node, peer_host, resource);
-            module:send(stanza);
-            return true;
+            local sms_host = prosody.hosts[peer_host];
+            local comp = sms_host and sms_host.modules and sms_host.modules.component;
+            if comp and comp.session then
+                local to_jid = jid.join(node, peer_host, resource);
+                local fwd = st.message({
+                    id = stanza.attr.id,
+                    type = stanza.attr.type or "chat",
+                    from = stanza.attr.from,
+                    to = to_jid
+                });
+                local rec = stanza:get_child("received", receipts_ns);
+                if rec then
+                    fwd:tag("received", { xmlns = receipts_ns, id = rec.attr.id }):up();
+                end
+                local body = stanza:get_child_text("body");
+                if body then
+                    fwd:tag("body"):text(body):up();
+                end
+                comp.session.send(fwd);
+                return true;
+            end
         end
     end
 
@@ -288,9 +302,14 @@ if role == "voice" then
         if ptype == nil or ptype == "available" or ptype == "unavailable" then
             local node, to_host, resource = jid.split(stanza.attr.to);
             if to_host == host then
-                local clone = st.clone(stanza);
-                clone.attr.to = jid.join(node, peer_host, resource);
-                module:send(clone);
+                local sms_host = prosody.hosts[peer_host];
+                if sms_host then
+                    local clone = st.clone(stanza);
+                    clone.attr.to = jid.join(node, peer_host, resource);
+                    local hook_name = not node and "presence/host" or (resource and "presence/full" or "presence/bare");
+                    sms_host.events.fire_event(hook_name, { origin = event.origin, stanza = clone });
+                    return true;
+                end
             end
         end
     end
@@ -302,6 +321,7 @@ if role == "voice" then
     module:hook("message/bare", handle_inbound_error, 200);
     module:hook("message/full", handle_inbound_error, 200);
 
+    module:hook("route/remote", route_outbound, 250);
     module:hook("message/bare", route_outbound, 100);
     module:hook("message/full", route_outbound, 100);
     module:hook("message/host", route_outbound, 100);

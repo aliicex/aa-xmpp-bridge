@@ -17,6 +17,8 @@ from aiohttp import web
 from dotenv import load_dotenv
 from phonenumbers import NumberParseException, PhoneNumberFormat
 from slixmpp.componentxmpp import ComponentXMPP
+from slixmpp.xmlstream.handler import Callback
+from slixmpp.xmlstream.matcher import MatchXPath
 from slixmpp.jid import JID
 from slixmpp.xmlstream import ET
 
@@ -466,6 +468,14 @@ class SMSComponentBot(ComponentXMPP):
 
         self.add_event_handler("session_start", self.start)
         self.add_event_handler("message", self.handle_message)
+        self.add_event_handler("receipt_received", self.handle_receipt)
+        self.register_handler(
+            Callback(
+                "XEP-0184 Delivery Receipt",
+                MatchXPath(f"{{{getattr(self, 'default_ns', 'jabber:component:accept')}}}message/{{{RECEIPTS_NS}}}received"),
+                self._on_receipt_stanza,
+            )
+        )
         self.add_event_handler("presence_subscribe", self.handle_presence_subscribe)
         self.add_event_handler("presence_probe", self.handle_presence_probe)
         self.add_event_handler("presence_available", self.handle_presence_available)
@@ -482,6 +492,12 @@ class SMSComponentBot(ComponentXMPP):
         await asyncio.sleep(2)
         self.flush_inbound_queue(force=True)
 
+    def _is_ready(self) -> bool:
+        is_conn = getattr(self, "is_connected", None)
+        if callable(is_conn):
+            return bool(is_conn())
+        return bool(getattr(self, "authenticated", True))
+
     async def _queue_retry_worker(self):
         while True:
             try:
@@ -489,7 +505,7 @@ class SMSComponentBot(ComponentXMPP):
                 expired = purge_expired_inbound_sms(self.line.alias)
                 if expired:
                     logger.warning(f"Purged {expired} expired queued SMS(s) older than 14 days on '{self.line.alias}'")
-                if self.authenticated:
+                if self._is_ready():
                     self.flush_inbound_queue(force=False)
             except asyncio.CancelledError:
                 break
@@ -590,7 +606,7 @@ class SMSComponentBot(ComponentXMPP):
         msg.send()
 
     def flush_inbound_queue(self, force: bool = False) -> None:
-        if not getattr(self, "authenticated", True):
+        if not self._is_ready():
             return
         pending_rows = get_pending_inbound_sms(self.line.alias, force=force)
         if not pending_rows:
@@ -685,6 +701,21 @@ class SMSComponentBot(ComponentXMPP):
             f"\"{text}\"\n\n"
             f"Reply y to confirm or n to cancel (expires in {CONFIRM_TIMEOUT_SECONDS}s).",
         )
+
+    def _on_receipt_stanza(self, msg):
+        if msg['from'].bare != TARGET_USER_JID:
+            return
+        rec = msg.xml.find(f"{{{RECEIPTS_NS}}}received")
+        acked_id = rec.attrib.get("id") if rec is not None else None
+        if acked_id and ack_inbound_sms(acked_id):
+            logger.info(f"Confirmed delivery receipt for queued SMS {acked_id} on '{self.line.alias}'")
+
+    def handle_receipt(self, msg):
+        if msg['from'].bare != TARGET_USER_JID:
+            return
+        acked_id = str(msg['receipt'] or '').strip()
+        if acked_id and ack_inbound_sms(acked_id):
+            logger.info(f"Confirmed delivery receipt for queued SMS {acked_id} on '{self.line.alias}'")
 
     def handle_message(self, msg):
         if msg['from'].bare != TARGET_USER_JID:
