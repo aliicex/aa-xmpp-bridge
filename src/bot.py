@@ -271,10 +271,6 @@ def init_db() -> None:
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
 
-    legacy_db = os.path.join(db_dir, "bridge.sqlite3") if db_dir else "bridge.sqlite3"
-    if not os.path.exists(BRIDGE_DB_PATH) and os.path.exists(legacy_db):
-        os.replace(legacy_db, BRIDGE_DB_PATH)
-
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sms_rate_slots (
@@ -289,9 +285,13 @@ def init_db() -> None:
                 sender_node TEXT NOT NULL,
                 body TEXT NOT NULL,
                 received_at REAL NOT NULL,
-                last_attempt_at REAL NOT NULL DEFAULT 0
+                last_attempt_at REAL NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0
             )
         """)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(inbound_sms_queue)").fetchall()}
+        if "attempts" not in cols:
+            conn.execute("ALTER TABLE inbound_sms_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS subscribed_contacts (
                 line_alias TEXT NOT NULL,
@@ -350,12 +350,17 @@ def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[
     return rows
 
 
-def mark_inbound_attempt(stanza_id: str) -> None:
+def mark_inbound_attempt(stanza_id: str) -> int:
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute(
-            "UPDATE inbound_sms_queue SET last_attempt_at = ? WHERE stanza_id = ?",
+            "UPDATE inbound_sms_queue SET last_attempt_at = ?, attempts = attempts + 1 WHERE stanza_id = ?",
             (time.time(), stanza_id),
         )
+        row = conn.execute(
+            "SELECT attempts FROM inbound_sms_queue WHERE stanza_id = ?",
+            (stanza_id,),
+        ).fetchone()
+        return int(row[0]) if row else 0
 
 
 def count_queued_sms(line_alias: str) -> int:
@@ -648,17 +653,19 @@ class SMSComponentBot(ComponentXMPP):
                 ts_str = time.strftime("%H:%M %d %b", time.localtime(received_at))
                 display_body = f"[Received {ts_str}]\n{body}"
 
-            mark_inbound_attempt(stanza_id)
-            subscribed = is_contact_subscribed(self.line.alias, sender_node)
+            attempts = mark_inbound_attempt(stanza_id)
             self._send_from_contact(
                 sender_node,
                 display_body,
                 stanza_id=stanza_id,
-                request_receipt=subscribed,
+                request_receipt=True,
             )
-            # XEP-0184 clients suppress receipts to unsubscribed sender JIDs;
-            # clear unsubscribed senders once dispatched to the home server.
-            if not subscribed and hasattr(self.send_message, "__func__"):
+            # XEP-0184 clients suppress receipts to unapproved sender JIDs;
+            # if already dispatched while online without a receipt, clear after 2nd attempt.
+            if attempts >= 2 and self._user_is_online() and hasattr(self.send_message, "__func__"):
+                logger.info(
+                    f"Auto-acknowledging unreceipted SMS {stanza_id} on '{self.line.alias}' after {attempts} online attempts"
+                )
                 ack_inbound_sms(stanza_id)
 
 
