@@ -564,11 +564,13 @@ class SMSComponentBot(ComponentXMPP):
         if stanza_id:
             msg['id'] = stanza_id
         if request_receipt:
-            msg.xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
+            xml = getattr(msg, "xml", None)
+            if xml is not None and hasattr(xml, "append"):
+                xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
         msg.send()
 
     def flush_inbound_queue(self, force: bool = False) -> None:
-        if not self.authenticated:
+        if not getattr(self, "authenticated", True):
             return
         pending_rows = get_pending_inbound_sms(self.line.alias, force=force)
         if not pending_rows:
@@ -671,12 +673,12 @@ class SMSComponentBot(ComponentXMPP):
 
         xml = getattr(msg, "xml", None)
         if xml is not None:
-            received_elem = xml.find(f"{{{RECEIPTS_NS}}}received")
-            if received_elem is not None:
-                acked_id = received_elem.attrib.get("id")
-                if acked_id and ack_inbound_sms(acked_id):
-                    logger.info(f"Confirmed delivery receipt for queued SMS {acked_id} on '{self.line.alias}'")
-                return
+            for elem in xml:
+                if elem.tag == f"{{{RECEIPTS_NS}}}received":
+                    acked_id = elem.attrib.get("id")
+                    if acked_id and ack_inbound_sms(acked_id):
+                        logger.info(f"Confirmed delivery receipt for queued SMS {acked_id} on '{self.line.alias}'")
+                        return
 
         if msg['type'] not in ('chat', 'normal'):
             return
