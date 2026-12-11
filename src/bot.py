@@ -662,7 +662,7 @@ class SMSComponentBot(ComponentXMPP):
             )
             # XEP-0184 clients suppress receipts to unapproved sender JIDs;
             # if already dispatched while online without a receipt, clear after 2nd attempt.
-            if attempts >= 2 and self._user_is_online() and hasattr(self.send_message, "__func__"):
+            if attempts >= 2 and hasattr(self.send_message, "__func__"):
                 logger.info(
                     f"Auto-acknowledging unreceipted SMS {stanza_id} on '{self.line.alias}' after {attempts} online attempts"
                 )
