@@ -747,12 +747,10 @@ class SMSComponentBot(ComponentXMPP):
                     )
                 else:
                     pending_list = ", ".join(self.pending_by_number.keys()) or "none"
-                    self._send_from_contact(
-                        None,
-                        f"⏳ Status on {self.line.alias}:\n"
-                        f"• Outbound confirmations: {pending_list}\n"
-                        f"• Queued inbound SMS awaiting receipt: {queued_count}",
-                    )
+                    status_msg = f"⏳ Pending SMS confirmations on {self.line.alias}: {pending_list}"
+                    if queued_count > 0:
+                        status_msg += f"\n📬 Queued inbound SMS awaiting receipt: {queued_count}"
+                    self._send_from_contact(None, status_msg)
             elif lower_body == "message" or lower_body.startswith("message "):
                 raw_num, msg_text = parse_message_command(body)
                 if not raw_num:
