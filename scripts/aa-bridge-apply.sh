@@ -220,6 +220,17 @@ if role == "voice" then
         end
     end
 
+    local function clear_pending_for_caller(caller_bare, call_id)
+        if call_id and pending_calls[call_id] then
+            pending_calls[call_id] = nil;
+        end
+        for id, info in pairs(pending_calls) do
+            if info.caller_bare == caller_bare then
+                pending_calls[id] = nil;
+            end
+        end
+    end
+
     -- 2. Intercept error responses when target user has no online Jingle client
     local function handle_inbound_error(event)
         local stanza = event.stanza;
@@ -234,10 +245,18 @@ if role == "voice" then
         if not call_info then
             return;
         end
-        pending_calls[stanza.attr.id] = nil;
 
         if is_offline_error(stanza) then
-            send_missed_call_alert(call_info.caller_bare);
+            local call_id = stanza.attr.id;
+            local caller_bare = call_info.caller_bare;
+            module:add_timer(3, function()
+                if pending_calls[call_id] then
+                    pending_calls[call_id] = nil;
+                    send_missed_call_alert(caller_bare);
+                end
+            end);
+        else
+            pending_calls[stanza.attr.id] = nil;
         end
     end
 
@@ -252,7 +271,11 @@ if role == "voice" then
             "propose", "proceed", "accept", "reject",
             "retract", "finish", "ringing", "left"
         }) do
-            if stanza:get_child(name, jmi_ns) then
+            local jmi = stanza:get_child(name, jmi_ns);
+            if jmi then
+                if jid.bare(stanza.attr.from) == allowed_user then
+                    clear_pending_for_caller(jid.bare(stanza.attr.to), jmi.attr.id or stanza.attr.id);
+                end
                 return;
             end
         end

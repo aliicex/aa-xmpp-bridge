@@ -316,6 +316,7 @@ def enqueue_inbound_sms(line_alias: str, sender_node: str, body: str) -> str:
 
 
 def ack_inbound_sms(stanza_id: str) -> bool:
+    stanza_id = stanza_id.removeprefix("ack-")
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         cursor = conn.execute(
             "DELETE FROM inbound_sms_queue WHERE stanza_id = ?",
@@ -645,6 +646,19 @@ class SMSComponentBot(ComponentXMPP):
                 stanza_id=stanza_id,
                 request_receipt=True,
             )
+            # Also send a silent receipt probe from the trusted gateway JID so
+            # unsaved/unknown senders clear automatically in XEP-0184 clients.
+            if hasattr(self.send_message, "__func__"):
+                probe = self.make_message(
+                    mfrom=JID(self.line.component_domain),
+                    mto=TARGET_USER_JID,
+                    mtype='chat',
+                )
+                probe['id'] = f"ack-{stanza_id}"
+                xml = getattr(probe, "xml", None)
+                if xml is not None and hasattr(xml, "append"):
+                    xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
+                probe.send()
 
 
     async def _confirm_expiry_worker(self, pending: PendingSMS):
