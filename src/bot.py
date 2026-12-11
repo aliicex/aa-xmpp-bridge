@@ -17,10 +17,10 @@ from aiohttp import web
 from dotenv import load_dotenv
 from phonenumbers import NumberParseException, PhoneNumberFormat
 from slixmpp.componentxmpp import ComponentXMPP
-from slixmpp.xmlstream.handler import Callback
-from slixmpp.xmlstream.matcher import MatchXPath
 from slixmpp.jid import JID
 from slixmpp.xmlstream import ET
+from slixmpp.xmlstream.handler import Callback
+from slixmpp.xmlstream.matcher import MatchXPath
 
 load_dotenv('/etc/aa-xmpp-bridge/secrets.env')
 
