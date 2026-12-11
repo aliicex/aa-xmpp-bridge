@@ -96,7 +96,7 @@ def configure_test_env(monkeypatch, tmp_path):
     monkeypatch.setattr(bot_module, "SMS_COMPONENT_SECRET", "component-secret")
     monkeypatch.setattr(bot_module, "TARGET_USER_JID", "owner@test.im")
     monkeypatch.setattr(bot_module, "WEBHOOK_TOKEN", "super-secret-token")
-    monkeypatch.setattr(bot_module, "RATE_DB_PATH", str(tmp_path / "rate-limit.sqlite3"))
+    monkeypatch.setattr(bot_module, "BRIDGE_DB_PATH", str(tmp_path / "bridge.sqlite3"))
     monkeypatch.setattr(
         bot_module,
         "LINES_BY_ALIAS",
@@ -881,7 +881,7 @@ def test_offline_queue_delayed_sms_adds_timestamp():
     stanza_id = enqueue_inbound_sms("personal", "+447700900333", "Delayed text")
 
     old_ts = time.time() - 300
-    with sqlite3.connect(bot_module.RATE_DB_PATH) as conn:
+    with sqlite3.connect(bot_module.BRIDGE_DB_PATH) as conn:
         conn.execute(
             "UPDATE inbound_sms_queue SET received_at = ? WHERE stanza_id = ?",
             (old_ts, stanza_id),
@@ -900,7 +900,7 @@ def test_offline_queue_14_day_ttl_purge():
     fresh_id = enqueue_inbound_sms("personal", "+447700900555", "Recent SMS")
 
     expired_ts = time.time() - (QUEUE_MAX_AGE_SECONDS + 60)
-    with sqlite3.connect(bot_module.RATE_DB_PATH) as conn:
+    with sqlite3.connect(bot_module.BRIDGE_DB_PATH) as conn:
         conn.execute(
             "UPDATE inbound_sms_queue SET received_at = ? WHERE stanza_id = ?",
             (expired_ts, old_id),

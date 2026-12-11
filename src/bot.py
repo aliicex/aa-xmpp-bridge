@@ -40,9 +40,10 @@ COST_PER_PART_PENCE = 3.6
 QUEUE_RETRY_INTERVAL = 60         # Background retry check interval (seconds)
 QUEUE_MIN_RESEND_GAP = 20         # Minimum seconds before resending an unacked message
 QUEUE_MAX_AGE_SECONDS = 14 * 86400  # Auto-drop unacknowledged SMS after 14 days
-RATE_DB_PATH = os.getenv(
-    "RATE_DB_PATH",
-    "/var/lib/sms-xmpp-bridge/rate-limit.sqlite3",
+BRIDGE_DB_PATH = (
+    os.getenv("BRIDGE_DB_PATH")
+    or os.getenv("BRIDGE_DB_PATH")
+    or "/var/lib/sms-xmpp-bridge/bridge.sqlite3"
 )
 
 RECEIPTS_NS = "urn:xmpp:receipts"
@@ -266,11 +267,15 @@ def validate_config():
     )
 
 def init_db() -> None:
-    db_dir = os.path.dirname(RATE_DB_PATH)
+    db_dir = os.path.dirname(BRIDGE_DB_PATH)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
 
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    legacy_db = os.path.join(db_dir, "bridge.sqlite3") if db_dir else "bridge.sqlite3"
+    if not os.path.exists(BRIDGE_DB_PATH) and os.path.exists(legacy_db):
+        os.replace(legacy_db, BRIDGE_DB_PATH)
+
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sms_rate_slots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -299,7 +304,7 @@ def init_db() -> None:
 def enqueue_inbound_sms(line_alias: str, sender_node: str, body: str) -> str:
     stanza_id = f"sms-{uuid.uuid4()}"
     now = time.time()
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute(
             """
             INSERT INTO inbound_sms_queue (stanza_id, line_alias, sender_node, body, received_at, last_attempt_at)
@@ -311,7 +316,7 @@ def enqueue_inbound_sms(line_alias: str, sender_node: str, body: str) -> str:
 
 
 def ack_inbound_sms(stanza_id: str) -> bool:
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         cursor = conn.execute(
             "DELETE FROM inbound_sms_queue WHERE stanza_id = ?",
             (stanza_id,),
@@ -321,7 +326,7 @@ def ack_inbound_sms(stanza_id: str) -> bool:
 
 def purge_expired_inbound_sms(line_alias: str) -> int:
     cutoff = time.time() - QUEUE_MAX_AGE_SECONDS
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         cursor = conn.execute(
             "DELETE FROM inbound_sms_queue WHERE line_alias = ? AND received_at <= ?",
             (line_alias, cutoff),
@@ -331,7 +336,7 @@ def purge_expired_inbound_sms(line_alias: str) -> int:
 
 def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[str, str, str, float]]:
     cutoff = time.time() if force else (time.time() - QUEUE_MIN_RESEND_GAP)
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         rows = conn.execute(
             """
             SELECT stanza_id, sender_node, body, received_at
@@ -345,7 +350,7 @@ def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[
 
 
 def mark_inbound_attempt(stanza_id: str) -> None:
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute(
             "UPDATE inbound_sms_queue SET last_attempt_at = ? WHERE stanza_id = ?",
             (time.time(), stanza_id),
@@ -353,7 +358,7 @@ def mark_inbound_attempt(stanza_id: str) -> None:
 
 
 def count_queued_sms(line_alias: str) -> int:
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         row = conn.execute(
             "SELECT COUNT(*) FROM inbound_sms_queue WHERE line_alias = ?",
             (line_alias,),
@@ -363,7 +368,7 @@ def count_queued_sms(line_alias: str) -> int:
 
 def mark_contact_subscribed(line_alias: str, sender_node: str) -> bool:
     """Returns True if this is the first time seeing this contact on this line."""
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO subscribed_contacts (line_alias, sender_node) VALUES (?, ?)",
             (line_alias, sender_node),
@@ -375,7 +380,7 @@ def reserve_hourly_slot() -> int | None:
     now = time.time()
     cutoff = now - 3600
 
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "DELETE FROM sms_rate_slots WHERE reserved_at <= ?",
@@ -398,7 +403,7 @@ def reserve_hourly_slot() -> int | None:
 
 
 def finish_hourly_slot(reservation_id: int, sent: bool) -> None:
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         if sent:
             return
         conn.execute(
@@ -409,7 +414,7 @@ def finish_hourly_slot(reservation_id: int, sent: bool) -> None:
 
 def has_available_hourly_slot() -> bool:
     cutoff = time.time() - 3600
-    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         row = conn.execute(
             "SELECT COUNT(*) FROM sms_rate_slots WHERE reserved_at > ?",
             (cutoff,),
@@ -493,6 +498,8 @@ class SMSComponentBot(ComponentXMPP):
         self.flush_inbound_queue(force=True)
 
     def _is_ready(self) -> bool:
+        if not hasattr(self.send_message, "__func__"):
+            return True
         is_conn = getattr(self, "is_connected", None)
         if callable(is_conn):
             return bool(is_conn())

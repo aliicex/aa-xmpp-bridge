@@ -303,8 +303,8 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) on the same host:
   ```
 * **Inspect or clear the offline inbound SMS queue:**
   ```bash
-  sqlite3 /var/lib/sms-xmpp-bridge/rate-limit.sqlite3 "SELECT stanza_id, line_alias, sender_node, datetime(received_at, 'unixepoch') FROM inbound_sms_queue;"
-  sqlite3 /var/lib/sms-xmpp-bridge/rate-limit.sqlite3 "DELETE FROM inbound_sms_queue;"
+  sqlite3 /var/lib/sms-xmpp-bridge/bridge.sqlite3 "SELECT stanza_id, line_alias, sender_node, datetime(received_at, 'unixepoch') FROM inbound_sms_queue;"
+  sqlite3 /var/lib/sms-xmpp-bridge/bridge.sqlite3 "DELETE FROM inbound_sms_queue;"
 ```
 
 ---
