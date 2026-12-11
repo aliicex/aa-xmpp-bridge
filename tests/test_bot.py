@@ -1,20 +1,29 @@
 import asyncio
+import sqlite3
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from slixmpp.jid import JID
+from slixmpp.xmlstream import ET
 
 import src.bot as bot_module
 from src.bot import (
     MAX_SMS_PER_HOUR,
+    QUEUE_MAX_AGE_SECONDS,
+    RECEIPTS_NS,
     AALine,
     SMSComponentBot,
+    ack_inbound_sms,
     calculate_sms_parts,
+    count_queued_sms,
+    enqueue_inbound_sms,
     handle_inbound_sms,
     has_available_hourly_slot,
     init_db,
+    purge_expired_inbound_sms,
     reserve_hourly_slot,
     send_sms,
     validate_config,
@@ -63,6 +72,7 @@ class MockXMPPMessage:
 def make_test_bot(line: AALine = PERSONAL_LINE) -> SMSComponentBot:
     bot = SMSComponentBot(line, "component-secret", "127.0.0.1", 5347)
     bot.send_message = MagicMock()
+    bot.send_presence = MagicMock()
     return bot
 
 
@@ -100,6 +110,7 @@ def configure_test_env(monkeypatch, tmp_path):
     monkeypatch.setattr(bot_module, "DEFAULT_LINE", PERSONAL_LINE)
     init_db()
 
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "contact_local,line,expected_num",
@@ -126,36 +137,36 @@ def configure_test_env(monkeypatch, tmp_path):
 async def test_uk_normalization_and_confirmation_flow(
     monkeypatch, contact_local, line, expected_num
 ):
-  """Valid UK numbers (mobile, geographic, 03, 080, 084/087) normalize to +44... and stage confirmation."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """Valid UK numbers (mobile, geographic, 03, 080, 084/087) normalize to +44... and stage confirmation."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(line)
-  target_jid = f"{contact_local}@{line.component_domain}"
+    bot = make_test_bot(line)
+    target_jid = f"{contact_local}@{line.component_domain}"
 
-  draft_msg = MockXMPPMessage(
-      "Hello from unified Cheogram!", to_jid=target_jid, sender="owner@test.im"
-  )
-  bot.handle_message(draft_msg)
-  await asyncio.sleep(0.02)
+    draft_msg = MockXMPPMessage(
+        "Hello from unified Cheogram!", to_jid=target_jid, sender="owner@test.im"
+    )
+    bot.handle_message(draft_msg)
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  body = last_sent_body(bot)
-  assert body is not None
-  assert f"Send via {line.display_label} (1 part, ~3.6p)?" in body
-  assert '"Hello from unified Cheogram!"' in body
-  assert last_sent_from(bot) == f"{expected_num}@{line.component_domain}"
+    mock_send_sms.assert_not_called()
+    body = last_sent_body(bot)
+    assert body is not None
+    assert f"Send via {line.display_label} (1 part, ~3.6p)?" in body
+    assert '"Hello from unified Cheogram!"' in body
+    assert last_sent_from(bot) == f"{expected_num}@{line.component_domain}"
 
-  confirm_msg = MockXMPPMessage("y", to_jid=target_jid, sender="owner@test.im")
-  bot.handle_message(confirm_msg)
-  await asyncio.sleep(0.02)
+    confirm_msg = MockXMPPMessage("y", to_jid=target_jid, sender="owner@test.im")
+    bot.handle_message(confirm_msg)
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_called_once_with(
-      bot,
-      expected_num,
-      "Hello from unified Cheogram!",
-      reservation_id=1,
-  )
+    mock_send_sms.assert_called_once_with(
+        bot,
+        expected_num,
+        "Hello from unified Cheogram!",
+        reservation_id=1,
+    )
 
 
 @pytest.mark.asyncio
@@ -191,22 +202,22 @@ async def test_rejects_non_uk_international_numbers(monkeypatch, non_uk_local):
     ],
 )
 async def test_rejects_invalid_uk_numbers(monkeypatch, invalid_uk_local):
-  """Malformed or unassigned UK numbers return a UK number validation message."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """Malformed or unassigned UK numbers return a UK number validation message."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  msg = MockXMPPMessage(
-      "Hello invalid",
-      to_jid=f"{invalid_uk_local}@{PERSONAL_LINE.component_domain}",
-  )
-  bot.handle_message(msg)
-  await asyncio.sleep(0.02)
+    bot = make_test_bot(PERSONAL_LINE)
+    msg = MockXMPPMessage(
+        "Hello invalid",
+        to_jid=f"{invalid_uk_local}@{PERSONAL_LINE.component_domain}",
+    )
+    bot.handle_message(msg)
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  body = last_sent_body(bot)
-  assert body is not None
-  assert "Invalid UK number" in body
+    mock_send_sms.assert_not_called()
+    body = last_sent_body(bot)
+    assert body is not None
+    assert "Invalid UK number" in body
 
 
 @pytest.mark.asyncio
@@ -219,23 +230,22 @@ async def test_rejects_invalid_uk_numbers(monkeypatch, invalid_uk_local):
     ],
 )
 async def test_rejects_uk_premium_rate_numbers(monkeypatch, premium_uk_local):
-  """UK 09 premium-rate numbers are blocked while 084/087 remain allowed."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """UK 09 premium-rate numbers are blocked while 084/087 remain allowed."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  msg = MockXMPPMessage(
-      "Hello premium",
-      to_jid=f"{premium_uk_local}@{PERSONAL_LINE.component_domain}",
-  )
-  bot.handle_message(msg)
-  await asyncio.sleep(0.02)
+    bot = make_test_bot(PERSONAL_LINE)
+    msg = MockXMPPMessage(
+        "Hello premium",
+        to_jid=f"{premium_uk_local}@{PERSONAL_LINE.component_domain}",
+    )
+    bot.handle_message(msg)
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  body = last_sent_body(bot)
-  assert body is not None
-  assert "Premium-rate numbers are not supported" in body
-
+    mock_send_sms.assert_not_called()
+    body = last_sent_body(bot)
+    assert body is not None
+    assert "Premium-rate numbers are not supported" in body
 
 @pytest.mark.asyncio
 async def test_cancel_pending_sms_for_contact(monkeypatch):
@@ -275,49 +285,50 @@ async def test_confirmation_timeout_notifies_in_contact_thread(monkeypatch):
     assert "Confirmation timed out" in sent_body
     assert "to +447700900099 via work" in sent_body
 
+
 @pytest.mark.asyncio
 async def test_late_confirmation_reply_enforces_monotonic_expiry(monkeypatch):
-  """A 'y' reply arriving after CONFIRM_TIMEOUT_SECONDS is rejected via monotonic clock."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """A 'y' reply arriving after CONFIRM_TIMEOUT_SECONDS is rejected via monotonic clock."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  contact_jid = f"+447700900000@{PERSONAL_LINE.component_domain}"
+    bot = make_test_bot(PERSONAL_LINE)
+    contact_jid = f"+447700900000@{PERSONAL_LINE.component_domain}"
 
-  bot.handle_message(MockXMPPMessage("Late message", to_jid=contact_jid))
-  pending = bot.pending_by_number["+447700900000"]
+    bot.handle_message(MockXMPPMessage("Late message", to_jid=contact_jid))
+    pending = bot.pending_by_number["+447700900000"]
 
-  # Backdate created_at beyond CONFIRM_TIMEOUT_SECONDS to simulate a late reply
-  pending.created_at -= bot_module.CONFIRM_TIMEOUT_SECONDS + 1
+    pending.created_at -= bot_module.CONFIRM_TIMEOUT_SECONDS + 1
 
-  bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
-  await asyncio.sleep(0.02)
+    bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  assert "+447700900000" not in bot.pending_by_number
-  assert "Confirmation expired" in (last_sent_body(bot) or "")
+    mock_send_sms.assert_not_called()
+    assert "+447700900000" not in bot.pending_by_number
+    assert "Confirmation expired" in (last_sent_body(bot) or "")
 
 
 @pytest.mark.asyncio
 async def test_duplicate_y_confirmation_sends_only_once(monkeypatch):
-  """Rapid double-tap 'y' replies only trigger a single outbound SMS dispatch."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """Rapid double-tap 'y' replies only trigger a single outbound SMS dispatch."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  contact_jid = f"+447700900000@{PERSONAL_LINE.component_domain}"
+    bot = make_test_bot(PERSONAL_LINE)
+    contact_jid = f"+447700900000@{PERSONAL_LINE.component_domain}"
 
-  bot.handle_message(MockXMPPMessage("Important text", to_jid=contact_jid))
-  bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
-  bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
-  await asyncio.sleep(0.02)
+    bot.handle_message(MockXMPPMessage("Important text", to_jid=contact_jid))
+    bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
+    bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_called_once_with(
-      bot,
-      "+447700900000",
-      "Important text",
-      reservation_id=1,
-  )
+    mock_send_sms.assert_called_once_with(
+        bot,
+        "+447700900000",
+        "Important text",
+        reservation_id=1,
+    )
+
 
 def test_sms_part_and_unicode_calculation():
     """GSM-7 allows 160 chars in 1 part; emojis trigger Unicode (70 UTF-16 units/part)."""
@@ -408,7 +419,6 @@ async def test_detects_omemo_encrypted_message(monkeypatch):
     assert body is not None
     assert "Encrypted XMPP message detected" in body
 
-
 @pytest.mark.asyncio
 async def test_status_lines_and_help_commands_on_root_jid():
     """Built-in 'help', 'lines', and 'status' commands on the root gateway JID work."""
@@ -433,99 +443,96 @@ async def test_status_lines_and_help_commands_on_root_jid():
 
 @pytest.mark.asyncio
 async def test_root_message_command_stages_sms_and_confirms(monkeypatch):
-  """'message <UK number> <text>' stages confirmation in contact thread and sends link."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """'message <UK number> <text>' stages confirmation in contact thread and sends link."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  root_jid = PERSONAL_LINE.component_domain
-  contact_jid = f"+442079460000@{PERSONAL_LINE.component_domain}"
+    bot = make_test_bot(PERSONAL_LINE)
+    root_jid = PERSONAL_LINE.component_domain
+    contact_jid = f"+442079460000@{PERSONAL_LINE.component_domain}"
 
-  bot.handle_message(
-      MockXMPPMessage("message 02079460000 Running 5 mins late", to_jid=root_jid)
-  )
-  await asyncio.sleep(0.02)
+    bot.handle_message(
+        MockXMPPMessage("message 02079460000 Running 5 mins late", to_jid=root_jid)
+    )
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  assert "+442079460000" in bot.pending_by_number
+    mock_send_sms.assert_not_called()
+    assert "+442079460000" in bot.pending_by_number
 
-  # Two messages sent: 1) confirmation prompt from contact thread, 2) xmpp: link from root JID
-  assert bot.send_message.call_count == 2
-  first_call = bot.send_message.call_args_list[0].kwargs
-  second_call = bot.send_message.call_args_list[1].kwargs
+    assert bot.send_message.call_count == 2
+    first_call = bot.send_message.call_args_list[0].kwargs
+    second_call = bot.send_message.call_args_list[1].kwargs
 
-  assert str(first_call["mfrom"]) == contact_jid
-  assert "Send via personal (+447700900001) (1 part, ~3.6p)?" in first_call["mbody"]
-  assert '"Running 5 mins late"' in first_call["mbody"]
+    assert str(first_call["mfrom"]) == contact_jid
+    assert "Send via personal (+447700900001) (1 part, ~3.6p)?" in first_call["mbody"]
+    assert '"Running 5 mins late"' in first_call["mbody"]
 
-  assert str(second_call["mfrom"]) == root_jid
-  assert "👉 xmpp:+442079460000@personal.sip.test.im" in second_call["mbody"]
+    assert str(second_call["mfrom"]) == root_jid
+    assert "👉 xmpp:+442079460000@personal.sip.test.im" in second_call["mbody"]
 
-  # Confirming with 'y' inside the contact thread dispatches the SMS
-  bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
-  await asyncio.sleep(0.02)
+    bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_called_once_with(
-      bot,
-      "+442079460000",
-      "Running 5 mins late",
-      reservation_id=1,
-  )
+    mock_send_sms.assert_called_once_with(
+        bot,
+        "+442079460000",
+        "Running 5 mins late",
+        reservation_id=1,
+    )
 
 
 @pytest.mark.asyncio
 async def test_root_message_command_handles_spaced_and_formatted_numbers(monkeypatch):
-  """'message' parses numbers containing spaces or '(0)' trunk notation cleanly."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """'message' parses numbers containing spaces or '(0)' trunk notation cleanly."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  root_jid = PERSONAL_LINE.component_domain
-  contact_jid = f"+442079460000@{PERSONAL_LINE.component_domain}"
+    bot = make_test_bot(PERSONAL_LINE)
+    root_jid = PERSONAL_LINE.component_domain
+    contact_jid = f"+442079460000@{PERSONAL_LINE.component_domain}"
 
-  bot.handle_message(
-      MockXMPPMessage(
-          "message +44 (0) 20 7946 0000 Code 1234 is ready",
-          to_jid=root_jid,
-      )
-  )
-  await asyncio.sleep(0.02)
+    bot.handle_message(
+        MockXMPPMessage(
+            "message +44 (0) 20 7946 0000 Code 1234 is ready",
+            to_jid=root_jid,
+        )
+    )
+    await asyncio.sleep(0.02)
 
-  assert "+442079460000" in bot.pending_by_number
-  assert bot.pending_by_number["+442079460000"].text == "Code 1234 is ready"
+    assert "+442079460000" in bot.pending_by_number
+    assert bot.pending_by_number["+442079460000"].text == "Code 1234 is ready"
 
-  bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
-  await asyncio.sleep(0.02)
+    bot.handle_message(MockXMPPMessage("y", to_jid=contact_jid))
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_called_once_with(
-      bot,
-      "+442079460000",
-      "Code 1234 is ready",
-      reservation_id=1,
-  )
+    mock_send_sms.assert_called_once_with(
+        bot,
+        "+442079460000",
+        "Code 1234 is ready",
+        reservation_id=1,
+    )
 
 
 @pytest.mark.asyncio
 async def test_root_message_command_enforces_bill_protection(monkeypatch):
-  """'message <UK number> <text>' blocks oversized texts before staging."""
-  mock_send_sms = AsyncMock()
-  monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
+    """'message <UK number> <text>' blocks oversized texts before staging."""
+    mock_send_sms = AsyncMock()
+    monkeypatch.setattr(bot_module, "send_sms", mock_send_sms)
 
-  bot = make_test_bot(PERSONAL_LINE)
-  root_jid = PERSONAL_LINE.component_domain
+    bot = make_test_bot(PERSONAL_LINE)
+    root_jid = PERSONAL_LINE.component_domain
 
-  bot.handle_message(
-      MockXMPPMessage(f"message 02079460000 {'a' * 700}", to_jid=root_jid)
-  )
-  await asyncio.sleep(0.02)
+    bot.handle_message(
+        MockXMPPMessage(f"message 02079460000 {'a' * 700}", to_jid=root_jid)
+    )
+    await asyncio.sleep(0.02)
 
-  mock_send_sms.assert_not_called()
-  assert "+442079460000" not in bot.pending_by_number
+    mock_send_sms.assert_not_called()
+    assert "+442079460000" not in bot.pending_by_number
 
-  assert bot.send_message.call_count == 1
-  first_call = bot.send_message.call_args_list[0].kwargs
-  assert "Message too long" in first_call["mbody"]
-
+    assert bot.send_message.call_count == 1
+    first_call = bot.send_message.call_args_list[0].kwargs
+    assert "Message too long" in first_call["mbody"]
 
 def test_presence_subscription_restricted_to_owner():
     """Only TARGET_USER_JID is approved for presence subscriptions."""
@@ -552,6 +559,7 @@ def test_presence_subscription_restricted_to_owner():
         pto="stranger@evil.im",
         ptype="unsubscribed",
     )
+
 
 @pytest.mark.asyncio
 async def test_handle_message_unauthorized_sender(monkeypatch):
@@ -639,32 +647,32 @@ async def test_webhook_inbound_delivers_to_unified_contact_thread():
 
 @pytest.mark.asyncio
 async def test_webhook_inbound_alphanumeric_sender():
-  """Alphanumeric sender IDs (e.g. Monzo) pass through into their own XMPP thread."""
-  bot_personal = make_test_bot(PERSONAL_LINE)
-  bot_work = make_test_bot(WORK_LINE)
+    """Alphanumeric sender IDs (e.g. Monzo) pass through into their own XMPP thread."""
+    bot_personal = make_test_bot(PERSONAL_LINE)
+    bot_work = make_test_bot(WORK_LINE)
 
-  request = make_mocked_request(
-      "POST",
-      "/webhook?token=super-secret-token",
-      headers={"Content-Type": "application/x-www-form-urlencoded"},
-      app={"bots": {"personal": bot_personal, "work": bot_work}},
-  )
-  request.post = AsyncMock(
-      return_value={
-          "oa": "Monzo",
-          "da": "+447700900001",
-          "ud": "Your verification code is 123456",
-      }
-  )
+    request = make_mocked_request(
+        "POST",
+        "/webhook?token=super-secret-token",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        app={"bots": {"personal": bot_personal, "work": bot_work}},
+    )
+    request.post = AsyncMock(
+        return_value={
+            "oa": "Monzo",
+            "da": "+447700900001",
+            "ud": "Your verification code is 123456",
+        }
+    )
 
-  response = await handle_inbound_sms(request)
+    response = await handle_inbound_sms(request)
 
-  assert response.status == 200
-  bot_personal.send_message.assert_called_once()
-  call_kwargs = bot_personal.send_message.call_args.kwargs
-  assert str(call_kwargs["mfrom"]) == f"monzo@{PERSONAL_LINE.component_domain}"
-  assert call_kwargs["mto"] == "owner@test.im"
-  assert call_kwargs["mbody"] == "Your verification code is 123456"
+    assert response.status == 200
+    bot_personal.send_message.assert_called_once()
+    call_kwargs = bot_personal.send_message.call_args.kwargs
+    assert str(call_kwargs["mfrom"]) == f"monzo@{PERSONAL_LINE.component_domain}"
+    assert call_kwargs["mto"] == "owner@test.im"
+    assert call_kwargs["mbody"] == "Your verification code is 123456"
 
 
 @pytest.mark.asyncio
@@ -708,7 +716,6 @@ async def test_webhook_inbound_invalid_token():
     response = await handle_inbound_sms(request)
     assert response.status == 403
     bot_personal.send_message.assert_not_called()
-
 
 @pytest.mark.asyncio
 async def test_send_sms_retains_slot_on_success_and_releases_on_api_error():
@@ -806,3 +813,112 @@ def test_validate_config_parses_component_and_aa_line_env_vars(monkeypatch):
     assert bot_module.DEFAULT_LINE == bot_module.LINES_BY_ALIAS["work"]
     assert bot_module.LINES_BY_NUMBER["+447700900002"].originator == "+447700900002"
     assert bot_module.LINES_BY_ALIAS["personal"].component_domain == "sms-personal.sip.test.im"
+
+
+def test_offline_queue_enqueue_and_ack_lifecycle():
+    """Inbound SMS entries persist in SQLite until acknowledged via stanza ID."""
+    assert count_queued_sms("personal") == 0
+
+    stanza_id = enqueue_inbound_sms("personal", "+447700900123", "Hello offline world")
+    assert stanza_id.startswith("sms-")
+    assert count_queued_sms("personal") == 1
+
+    assert ack_inbound_sms("sms-nonexistent") is False
+    assert count_queued_sms("personal") == 1
+
+    assert ack_inbound_sms(stanza_id) is True
+    assert count_queued_sms("personal") == 0
+
+
+def test_offline_queue_xep0184_receipt_clears_queue():
+    """Receiving an XEP-0184 received stanza removes the SMS from SQLite."""
+    bot = make_test_bot(PERSONAL_LINE)
+    stanza_id = enqueue_inbound_sms("personal", "+447700900123", "Verify receipt ack")
+    assert count_queued_sms("personal") == 1
+
+    receipt_elem = ET.Element(f"{{{RECEIPTS_NS}}}received", {"id": stanza_id})
+    msg = MockXMPPMessage(
+        body="",
+        to_jid=f"+447700900123@{PERSONAL_LINE.component_domain}",
+        sender="owner@test.im",
+        xml=[receipt_elem],
+    )
+
+    bot.handle_message(msg)
+    assert count_queued_sms("personal") == 0
+
+
+def test_offline_queue_presence_available_flushes_and_alerts():
+    """Client reconnect triggers immediate flush with summary alert when >1 SMS is queued."""
+    bot = make_test_bot(PERSONAL_LINE)
+
+    enqueue_inbound_sms("personal", "+447700900111", "First message")
+    enqueue_inbound_sms("personal", "+447700900222", "Second message")
+    assert count_queued_sms("personal") == 2
+
+    bot.handle_presence_available({"from": JID("owner@test.im/Cheogram.Android")})
+
+    assert bot.send_message.call_count == 3
+    sent_bodies = [call.kwargs["mbody"] for call in bot.send_message.call_args_list]
+    assert "Delivering 2 queued SMS messages" in sent_bodies[0]
+    assert sent_bodies[1] == "First message"
+    assert sent_bodies[2] == "Second message"
+
+    subscribe_calls = [
+        call for call in bot.send_presence.call_args_list if call.kwargs.get("ptype") == "subscribe"
+    ]
+    assert len(subscribe_calls) == 2
+
+    # Second resource coming online while already online should not duplicate flush
+    bot.send_message.reset_mock()
+    bot.handle_presence_available({"from": JID("owner@test.im/Desktop")})
+    assert bot.send_message.call_count == 0
+
+
+def test_offline_queue_delayed_sms_adds_timestamp():
+    """Messages delayed more than 60s include their original arrival timestamp."""
+    bot = make_test_bot(PERSONAL_LINE)
+    stanza_id = enqueue_inbound_sms("personal", "+447700900333", "Delayed text")
+
+    old_ts = time.time() - 300
+    with sqlite3.connect(bot_module.RATE_DB_PATH) as conn:
+        conn.execute(
+            "UPDATE inbound_sms_queue SET received_at = ? WHERE stanza_id = ?",
+            (old_ts, stanza_id),
+        )
+
+    bot.flush_inbound_queue(force=True)
+    assert bot.send_message.call_count == 1
+    body = bot.send_message.call_args.kwargs["mbody"]
+    assert body.startswith("[Received ")
+    assert "Delayed text" in body
+
+
+def test_offline_queue_14_day_ttl_purge():
+    """Unacknowledged messages older than QUEUE_MAX_AGE_SECONDS are purged automatically."""
+    old_id = enqueue_inbound_sms("personal", "+447700900444", "Expired SMS")
+    fresh_id = enqueue_inbound_sms("personal", "+447700900555", "Recent SMS")
+
+    expired_ts = time.time() - (QUEUE_MAX_AGE_SECONDS + 60)
+    with sqlite3.connect(bot_module.RATE_DB_PATH) as conn:
+        conn.execute(
+            "UPDATE inbound_sms_queue SET received_at = ? WHERE stanza_id = ?",
+            (expired_ts, old_id),
+        )
+
+    purged = purge_expired_inbound_sms("personal")
+    assert purged == 1
+    assert count_queued_sms("personal") == 1
+    assert ack_inbound_sms(fresh_id) is True
+
+
+def test_status_command_includes_queued_inbound_count():
+    """The 'status' command appends the queued inbound count when > 0."""
+    bot = make_test_bot(PERSONAL_LINE)
+    enqueue_inbound_sms("personal", "+447700900666", "Waiting for receipt")
+
+    bot.handle_message(MockXMPPMessage("status", to_jid=PERSONAL_LINE.component_domain))
+
+    assert bot.send_message.call_count == 1
+    reply = bot.send_message.call_args.kwargs["mbody"]
+    assert "Queued inbound SMS awaiting receipt: 1" in reply
