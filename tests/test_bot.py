@@ -14,7 +14,7 @@ from src.bot import (
     calculate_sms_parts,
     handle_inbound_sms,
     has_available_hourly_slot,
-    init_rate_db,
+    init_db,
     reserve_hourly_slot,
     send_sms,
     validate_config,
@@ -98,7 +98,7 @@ def configure_test_env(monkeypatch, tmp_path):
         {PERSONAL_LINE.number: PERSONAL_LINE, WORK_LINE.number: WORK_LINE},
     )
     monkeypatch.setattr(bot_module, "DEFAULT_LINE", PERSONAL_LINE)
-    init_rate_db()
+    init_db()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
