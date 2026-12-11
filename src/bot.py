@@ -743,7 +743,7 @@ class SMSComponentBot(ComponentXMPP):
                 if not self.pending_by_number and queued_count == 0:
                     self._send_from_contact(
                         None,
-                        f"ℹ️ Line {self.line.display_label}: No pending outbound or queued inbound SMS.",
+                        f"ℹ️ Line {self.line.display_label}: No pending SMS confirmations.",
                     )
                 else:
                     pending_list = ", ".join(self.pending_by_number.keys()) or "none"
