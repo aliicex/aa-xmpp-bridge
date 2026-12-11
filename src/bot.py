@@ -40,10 +40,9 @@ COST_PER_PART_PENCE = 3.6
 QUEUE_RETRY_INTERVAL = 60         # Background retry check interval (seconds)
 QUEUE_MIN_RESEND_GAP = 20         # Minimum seconds before resending an unacked message
 QUEUE_MAX_AGE_SECONDS = 14 * 86400  # Auto-drop unacknowledged SMS after 14 days
-BRIDGE_DB_PATH = (
-    os.getenv("BRIDGE_DB_PATH")
-    or os.getenv("BRIDGE_DB_PATH")
-    or "/var/lib/sms-xmpp-bridge/bridge.sqlite3"
+BRIDGE_DB_PATH = os.getenv(
+    "BRIDGE_DB_PATH",
+    "/var/lib/sms-xmpp-bridge/bridge.sqlite3",
 )
 
 RECEIPTS_NS = "urn:xmpp:receipts"
@@ -316,7 +315,6 @@ def enqueue_inbound_sms(line_alias: str, sender_node: str, body: str) -> str:
 
 
 def ack_inbound_sms(stanza_id: str) -> bool:
-    stanza_id = stanza_id.removeprefix("ack-")
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         cursor = conn.execute(
             "DELETE FROM inbound_sms_queue WHERE stanza_id = ?",
@@ -379,15 +377,6 @@ def count_queued_sms(line_alias: str) -> int:
             (line_alias,),
         ).fetchone()
     return row[0] if row else 0
-
-
-def is_contact_subscribed(line_alias: str, sender_node: str) -> bool:
-    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
-        row = conn.execute(
-            "SELECT 1 FROM subscribed_contacts WHERE line_alias = ? AND sender_node = ?",
-            (line_alias, sender_node),
-        ).fetchone()
-        return row is not None
 
 
 def mark_contact_subscribed(line_alias: str, sender_node: str) -> bool:
@@ -661,7 +650,7 @@ class SMSComponentBot(ComponentXMPP):
         for stanza_id, sender_node, body, received_at, attempts in pending_rows:
             # XEP-0184 clients suppress receipts for unapproved sender JIDs.
             # If already dispatched over S2S without an error bounce, clear without duplicating.
-            if attempts >= 1 and hasattr(self.send_message, "__func__"):
+            if not force and attempts >= 1 and hasattr(self.send_message, "__func__"):
                 logger.info(
                     f"Auto-acknowledging unreceipted SMS {stanza_id} on '{self.line.alias}' after S2S delivery"
                 )
@@ -750,6 +739,8 @@ class SMSComponentBot(ComponentXMPP):
         )
 
     def _on_error_stanza(self, msg):
+        if msg['from'].bare != TARGET_USER_JID:
+            return
         stanza_id = str(msg['id'] or '').strip()
         if stanza_id and reset_inbound_attempts(stanza_id):
             logger.warning(

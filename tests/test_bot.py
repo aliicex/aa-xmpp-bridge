@@ -924,12 +924,6 @@ def test_status_command_includes_queued_inbound_count():
     assert "Queued inbound SMS awaiting receipt: 1" in reply
 
 
-def test_gateway_ack_prefix_clears_unknown_sender_queue():
-    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender SMS")
-    assert bot_module.count_queued_sms("personal") == 1
-    assert bot_module.ack_inbound_sms(f"ack-{stanza_id}") is True
-    assert bot_module.count_queued_sms("personal") == 0
-
 
 def test_on_receipt_stanza_clears_queued_sms():
     bot = make_test_bot(PERSONAL_LINE)
@@ -944,19 +938,6 @@ def test_on_receipt_stanza_clears_queued_sms():
     bot._on_receipt_stanza(msg)
     assert bot_module.count_queued_sms("personal") == 0
 
-
-def test_on_receipt_stanza_clears_gateway_ack_probe():
-    bot = make_test_bot(PERSONAL_LINE)
-    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender")
-    assert bot_module.count_queued_sms("personal") == 1
-
-    msg = bot.make_message(mfrom="owner@test.im/Cheogram", mto="sms-personal.test.im")
-    rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
-    rec.attrib["id"] = f"ack-{stanza_id}"
-    msg.xml.append(rec)
-
-    bot._on_receipt_stanza(msg)
-    assert bot_module.count_queued_sms("personal") == 0
 
 
 def test_on_receipt_stanza_ignores_unauthorized_sender():
