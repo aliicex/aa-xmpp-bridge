@@ -42,6 +42,7 @@ By combining a sidecar **Prosody** XMPP federation server, **coturn** STUN/TURN 
 
 * **Keep your existing XMPP identity:** Stay logged into Cheogram with your current XMPP account (`TARGET_USER_JID`). Prosody runs purely as a federated gateway domain.
 * **Unified SMS and voice threads:** Prosody's `mod_unified_pstn` module routes Jingle call signalling to `cheogram-sip` and text messages to the local `sms-<alias>.<SIP_DOMAIN>` component, presenting both under a single contact JID (`+44...@<alias>.<SIP_DOMAIN>`).
+* **Offline SMS queuing and delivery receipts:** Incoming SMS webhooks are persisted in a local SQLite queue and sent with XEP-0184 delivery receipt requests (`urn:xmpp:receipts`). If all XMPP clients are offline or a public home server rejects messages from unsubscribed numbers while offline, the bridge holds the SMS and flushes the queue automatically as soon as your client reconnects (auto-expiring unacknowledged entries after 14 days).
 * **Multi-line support:** Each configured line (`personal`, `work`, etc.) registers as its own XMPP gateway (`<alias>.<SIP_DOMAIN>`) and appears as a separate selectable Calling Account in Android's native dialer.
 * **Built-in NAT traversal:** `coturn` runs locally on port `3478` and is advertised via XEP-0215 (`external_services`) so your phone can relay audio across 4G/5G carrier NATs, while Asterisk uses an external STUN server on port `443` (`stun.nextcloud.com`, least likely to be firewall-blocked) to discover its public IP without conflicting with `coturn` on `3478`.
 * **Spending and premium-rate controls:** Before sending an SMS, the bridge previews the sending line, destination number, number of SMS parts and estimated cost (3.6p per part), warns about Unicode and emoji encoding, converts supported smart punctuation to GSM-7, accepts valid UK numbers (`01`, `02`, `03`, `07`, `080`, `084`, `087`) while blocking non-UK and `09` premium-rate numbers, limits messages to four parts and caps sending at 30 SMS per hour.
@@ -300,6 +301,11 @@ You can host multiple AAISP lines (`personal`, `work`, etc.) on the same host:
   docker exec cheogram-sip-<alias> cat /etc/asterisk/rtp.conf
   docker exec cheogram-sip-<alias> asterisk -rx "core show channels"
   ```
+* **Inspect or clear the offline inbound SMS queue:**
+  ```bash
+  sqlite3 /var/lib/sms-xmpp-bridge/rate-limit.sqlite3 "SELECT stanza_id, line_alias, sender_node, datetime(received_at, 'unixepoch') FROM inbound_sms_queue;"
+  sqlite3 /var/lib/sms-xmpp-bridge/rate-limit.sqlite3 "DELETE FROM inbound_sms_queue;"
+```
 
 ---
 

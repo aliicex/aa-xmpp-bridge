@@ -140,6 +140,7 @@ end
 if role == "voice" then
     local jmi_ns = "urn:xmpp:jingle-message:0";
     local jingle_ns = "urn:xmpp:jingle:1";
+    local receipts_ns = "urn:xmpp:receipts";
     local stanza_err_ns = "urn:ietf:params:xml:ns:xmpp-stanzas";
 
     -- Track pending outbound call stanzas: id -> { caller_bare, ts }
@@ -240,7 +241,7 @@ if role == "voice" then
         end
     end
 
-    -- 3. Route outbound SMS/chat messages from allowed_user to SMS component
+    -- 3. Route outbound SMS/chat messages AND XEP-0184 delivery receipts to SMS component
     local function route_outbound(event)
         local stanza = event.stanza;
 
@@ -256,27 +257,58 @@ if role == "voice" then
         if jid.bare(stanza.attr.from) ~= allowed_user then
             return;
         end
+
         local node, to_host, resource = jid.split(stanza.attr.to);
         if to_host == host then
+            -- Route XEP-0184 delivery receipts to SMS component
+            if stanza:get_child("received", receipts_ns) then
+                stanza.attr.to = jid.join(node, peer_host, resource);
+                module:send(stanza);
+                return true;
+            end
+
+            -- Ignore non-body chat states (composing/paused) unless they have a body
+            if not stanza:get_child("body") then
+                return;
+            end
+
             stanza.attr.to = jid.join(node, peer_host, resource);
             module:send(stanza);
             return true;
         end
     end
 
-    -- Track outbound Jingle/JMI call initiation stanzas
+    -- 4. Mirror online/offline presence from allowed_user to SMS component so it can flush queued SMS
+    local function mirror_presence(event)
+        local stanza = event.stanza;
+        if jid.bare(stanza.attr.from) ~= allowed_user then
+            return;
+        end
+        local ptype = stanza.attr.type;
+        if ptype == nil or ptype == "available" or ptype == "unavailable" then
+            local node, to_host, resource = jid.split(stanza.attr.to);
+            if to_host == host then
+                local clone = st.clone(stanza);
+                clone.attr.to = jid.join(node, peer_host, resource);
+                module:send(clone);
+            end
+        end
+    end
+
     module:hook("route/remote", track_outbound_call, 100);
 
-    -- Catch bounced IQ or message errors returning to the voice component
     module:hook("iq/bare", handle_inbound_error, 100);
     module:hook("iq/full", handle_inbound_error, 100);
     module:hook("message/bare", handle_inbound_error, 200);
     module:hook("message/full", handle_inbound_error, 200);
 
-    -- Route outbound chat messages to SMS component
     module:hook("message/bare", route_outbound, 100);
     module:hook("message/full", route_outbound, 100);
     module:hook("message/host", route_outbound, 100);
+
+    module:hook("presence/bare", mirror_presence, 100);
+    module:hook("presence/full", mirror_presence, 100);
+    module:hook("presence/host", mirror_presence, 100);
 
 elseif role == "sms" then
     local function route_inbound(event)

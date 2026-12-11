@@ -8,6 +8,7 @@ import signal
 import sqlite3
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 
 import aiohttp
@@ -17,8 +18,8 @@ from dotenv import load_dotenv
 from phonenumbers import NumberParseException, PhoneNumberFormat
 from slixmpp.componentxmpp import ComponentXMPP
 from slixmpp.jid import JID
+from slixmpp.xmlstream import ET
 
-# Load secrets if running manually outside systemd (systemd loads EnvironmentFile automatically)
 load_dotenv('/etc/aa-xmpp-bridge/secrets.env')
 
 COMPONENT_HOST = os.getenv('COMPONENT_HOST', '127.0.0.1').strip()
@@ -30,14 +31,19 @@ TARGET_USER_JID = os.getenv("TARGET_USER_JID", "").strip()
 DEFAULT_LINE_ALIAS = os.getenv("DEFAULT_LINE", "").strip().lower()
 AA_API_URL = "https://sms.aa.net.uk/sms.cgi"
 
-CONFIRM_TIMEOUT_SECONDS = 60      # 60 seconds to confirm outbound SMS
-MAX_SMS_PARTS = 4                 # Hard cap per outbound SMS
-MAX_SMS_PER_HOUR = 30             # Hourly outbound rate limit
-COST_PER_PART_PENCE = 3.6         # AAISP standard UK outbound SMS tariff
+CONFIRM_TIMEOUT_SECONDS = 60
+MAX_SMS_PARTS = 4
+MAX_SMS_PER_HOUR = 30
+COST_PER_PART_PENCE = 3.6
+QUEUE_RETRY_INTERVAL = 60         # Background retry check interval (seconds)
+QUEUE_MIN_RESEND_GAP = 20         # Minimum seconds before resending an unacked message
+QUEUE_MAX_AGE_SECONDS = 14 * 86400  # Auto-drop unacknowledged SMS after 14 days
 RATE_DB_PATH = os.getenv(
     "RATE_DB_PATH",
     "/var/lib/sms-xmpp-bridge/rate-limit.sqlite3",
 )
+
+RECEIPTS_NS = "urn:xmpp:receipts"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -45,10 +51,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("SMSBridge")
 
-# Valid line alias: 1-20 lowercase alphanumeric characters or hyphens (starting with alphanumeric)
 LINE_ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 
-# Standard GSM-7 basic + extended character sets (avoids costly UCS-2 Unicode encoding)
 GSM7_BASIC = set(
     "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
     "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
@@ -56,14 +60,14 @@ GSM7_BASIC = set(
 GSM7_EXTENDED = set("^{}\\[~]|€")
 
 SMART_PUNCTUATION_MAP = str.maketrans({
-    "\u2018": "'",    # ‘
-    "\u2019": "'",    # ’
-    "\u201c": '"',    # “
-    "\u201d": '"',    # ”
-    "\u2013": "-",    # – (en dash)
-    "\u2014": "-",    # — (em dash)
-    "\u2026": "...",  # … (ellipsis)
-    "\u00a0": " ",    # non-breaking space
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2026": "...",
+    "\u00a0": " ",
 })
 
 
@@ -99,20 +103,11 @@ LINES_BY_ALIAS: dict[str, AALine] = {}
 LINES_BY_NUMBER: dict[str, AALine] = {}
 DEFAULT_LINE: AALine | None = None
 
-
 def normalise_smart_punctuation(text: str) -> str:
-    """Replaces mobile-keyboard curly quotes/dashes with GSM-7 equivalents."""
     return text.translate(SMART_PUNCTUATION_MAP)
 
 
 def calculate_sms_parts(text: str) -> tuple[int, bool]:
-    """
-    Calculate SMS segment count and whether Unicode (UCS-2) encoding is triggered.
-
-    GSM-7: 160 units for one part, 153 units per part for multipart.
-    GSM-7 extended characters count as 2 units.
-    UCS-2: 70 units for one part, 67 units per part for multipart.
-    """
     gsm_units = 0
     is_unicode = False
 
@@ -141,7 +136,6 @@ def strip_number_chars(raw_number: str) -> str:
 
 
 def normalise_uk_any_number(raw_number: str) -> str:
-    """normalises any UK number (01/02/03/07/08) to +44... for inbound line matching."""
     cleaned = strip_number_chars(raw_number)
     if cleaned.startswith("0044"):
         return "+44" + cleaned[4:]
@@ -155,11 +149,6 @@ def normalise_uk_any_number(raw_number: str) -> str:
 
 
 def normalise_uk_number(raw_number: str) -> tuple[str | None, str | None]:
-    """
-    Normalises valid UK numbers (geographic, mobile, 03, 080, 084, 087) to E.164 (+44...).
-    Blocks non-UK numbers and 09 premium-rate numbers.
-    Returns (normalised_e164_number, error_message).
-    """
     cleaned = strip_number_chars(raw_number)
 
     if cleaned.startswith("+") and not cleaned.startswith("+44"):
@@ -193,6 +182,7 @@ def normalise_uk_number(raw_number: str) -> tuple[str | None, str | None]:
     normalised = phonenumbers.format_number(parsed, PhoneNumberFormat.E164)
     return normalised, None
 
+
 def validate_config():
     global DEFAULT_LINE
 
@@ -214,7 +204,6 @@ def validate_config():
         logger.error("TARGET_USER_JID must be a bare account JID, such as user@example.org")
         sys.exit(1)
 
-    # Discover numbered AA_LINE_<N>_* entries sorted numerically (1, 2, 3...)
     line_indices = sorted({
         int(match.group(1))
         for key in os.environ
@@ -274,8 +263,7 @@ def validate_config():
         f"(default: {DEFAULT_LINE.alias})"
     )
 
-
-def init_rate_db() -> None:
+def init_db() -> None:
     db_dir = os.path.dirname(RATE_DB_PATH)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
@@ -287,6 +275,98 @@ def init_rate_db() -> None:
                 reserved_at REAL NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS inbound_sms_queue (
+                stanza_id TEXT PRIMARY KEY,
+                line_alias TEXT NOT NULL,
+                sender_node TEXT NOT NULL,
+                body TEXT NOT NULL,
+                received_at REAL NOT NULL,
+                last_attempt_at REAL NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS subscribed_contacts (
+                line_alias TEXT NOT NULL,
+                sender_node TEXT NOT NULL,
+                PRIMARY KEY (line_alias, sender_node)
+            )
+        """)
+
+
+def enqueue_inbound_sms(line_alias: str, sender_node: str, body: str) -> str:
+    stanza_id = f"sms-{uuid.uuid4()}"
+    now = time.time()
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        conn.execute(
+            """
+            INSERT INTO inbound_sms_queue (stanza_id, line_alias, sender_node, body, received_at, last_attempt_at)
+            VALUES (?, ?, ?, ?, ?, 0)
+            """,
+            (stanza_id, line_alias, sender_node, body, now),
+        )
+    return stanza_id
+
+
+def ack_inbound_sms(stanza_id: str) -> bool:
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        cursor = conn.execute(
+            "DELETE FROM inbound_sms_queue WHERE stanza_id = ?",
+            (stanza_id,),
+        )
+        return cursor.rowcount > 0
+
+
+def purge_expired_inbound_sms(line_alias: str) -> int:
+    cutoff = time.time() - QUEUE_MAX_AGE_SECONDS
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        cursor = conn.execute(
+            "DELETE FROM inbound_sms_queue WHERE line_alias = ? AND received_at <= ?",
+            (line_alias, cutoff),
+        )
+        return cursor.rowcount
+
+
+def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[str, str, str, float]]:
+    cutoff = time.time() if force else (time.time() - QUEUE_MIN_RESEND_GAP)
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        rows = conn.execute(
+            """
+            SELECT stanza_id, sender_node, body, received_at
+            FROM inbound_sms_queue
+            WHERE line_alias = ? AND last_attempt_at <= ?
+            ORDER BY received_at ASC
+            """,
+            (line_alias, cutoff),
+        ).fetchall()
+    return rows
+
+
+def mark_inbound_attempt(stanza_id: str) -> None:
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        conn.execute(
+            "UPDATE inbound_sms_queue SET last_attempt_at = ? WHERE stanza_id = ?",
+            (time.time(), stanza_id),
+        )
+
+
+def count_queued_sms(line_alias: str) -> int:
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM inbound_sms_queue WHERE line_alias = ?",
+            (line_alias,),
+        ).fetchone()
+    return row[0] if row else 0
+
+
+def mark_contact_subscribed(line_alias: str, sender_node: str) -> bool:
+    """Returns True if this is the first time seeing this contact on this line."""
+    with sqlite3.connect(RATE_DB_PATH, timeout=5) as conn:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO subscribed_contacts (line_alias, sender_node) VALUES (?, ?)",
+            (line_alias, sender_node),
+        )
+        return cursor.rowcount > 0
 
 
 def reserve_hourly_slot() -> int | None:
@@ -348,15 +428,10 @@ def _is_encrypted_stanza(msg) -> bool:
 
 
 def parse_message_command(body: str) -> tuple[str | None, str]:
-    """
-    Extracts (raw_number, message_text) from 'message <UK number> [text]'.
-    Supports spaces/dashes/parentheses inside the phone number (e.g. '020 7946 0000').
-    """
     rest = body[len("message") :].strip()
     if not rest:
         return None, ""
 
-    # Consume phone-number characters until we have a complete UK number (10-13 digits) or hit text
     num_chars: list[str] = []
     digit_count = 0
     idx = 0
@@ -366,9 +441,7 @@ def parse_message_command(body: str) -> tuple[str | None, str]:
             num_chars.append(ch)
             digit_count += 1
         elif ch in "+-()" or (ch == " " and digit_count < 11):
-            # Allow spaces inside the number up to standard UK national length (11 digits with leading 0)
             if ch == " " and digit_count >= 10:
-                # Check if the candidate so far is already a valid UK number followed by text
                 candidate = "".join(num_chars).strip()
                 norm, err = normalise_uk_number(candidate)
                 if norm and not err:
@@ -387,17 +460,60 @@ class SMSComponentBot(ComponentXMPP):
         super().__init__(line.component_domain, secret, host, port)
         self.line = line
         self.http_session: aiohttp.ClientSession | None = None
-        # Per-contact pending confirmations keyed by normalised E.164 recipient (+447...)
         self.pending_by_number: dict[str, PendingSMS] = {}
+        self.online_resources: set[str] = set()
+        self._retry_task: asyncio.Task | None = None
 
         self.add_event_handler("session_start", self.start)
         self.add_event_handler("message", self.handle_message)
         self.add_event_handler("presence_subscribe", self.handle_presence_subscribe)
         self.add_event_handler("presence_probe", self.handle_presence_probe)
+        self.add_event_handler("presence_available", self.handle_presence_available)
+        self.add_event_handler("presence_unavailable", self.handle_presence_unavailable)
 
     async def start(self, event):
         logger.info(f"XMPP Component '{self.line.component_domain}' connected to {COMPONENT_HOST}:{COMPONENT_PORT}")
         self.send_presence(pfrom=self.line.component_domain, pto=TARGET_USER_JID)
+        self.send_presence(pfrom=self.line.component_domain, pto=TARGET_USER_JID, ptype='probe')
+
+        if self._retry_task is None or self._retry_task.done():
+            self._retry_task = asyncio.create_task(self._queue_retry_worker())
+
+        await asyncio.sleep(2)
+        self.flush_inbound_queue(force=True)
+
+    async def _queue_retry_worker(self):
+        while True:
+            try:
+                await asyncio.sleep(QUEUE_RETRY_INTERVAL)
+                expired = purge_expired_inbound_sms(self.line.alias)
+                if expired:
+                    logger.warning(f"Purged {expired} expired queued SMS(s) older than 14 days on '{self.line.alias}'")
+                if self.authenticated:
+                    self.flush_inbound_queue(force=False)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in queue retry worker ({self.line.alias}): {e}")
+
+
+    def handle_presence_available(self, presence):
+        sender = presence['from']
+        if sender.bare != TARGET_USER_JID:
+            return
+        was_offline = len(self.online_resources) == 0
+        self.online_resources.add(sender.resource or "default")
+        if was_offline:
+            logger.info(f"User {TARGET_USER_JID} came online ({sender.resource}); flushing SMS queue for '{self.line.alias}'")
+            self.flush_inbound_queue(force=True)
+
+    def handle_presence_unavailable(self, presence):
+        sender = presence['from']
+        if sender.bare != TARGET_USER_JID:
+            return
+        self.online_resources.discard(sender.resource or "default")
+        if not self.online_resources:
+            logger.info(f"All clients for {TARGET_USER_JID} are now offline on '{self.line.alias}'")
 
     def handle_presence_subscribe(self, presence):
         sender = presence['from'].bare
@@ -432,13 +548,59 @@ class SMSComponentBot(ComponentXMPP):
         if exc is not None:
             logger.error("Unhandled exception in background SMS task", exc_info=exc)
 
-    def _send_from_contact(self, contact_node: str | None, body: str):
+    def _send_from_contact(
+        self,
+        contact_node: str | None,
+        body: str,
+        stanza_id: str | None = None,
+        request_receipt: bool = False,
+    ):
         sender_jid = (
             JID(f"{contact_node}@{self.line.component_domain}")
             if contact_node
             else JID(self.line.component_domain)
         )
-        self.send_message(mfrom=sender_jid, mto=TARGET_USER_JID, mbody=body, mtype='chat')
+        msg = self.make_message(mfrom=sender_jid, mto=TARGET_USER_JID, mbody=body, mtype='chat')
+        if stanza_id:
+            msg['id'] = stanza_id
+        if request_receipt:
+            msg.xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
+        msg.send()
+
+    def flush_inbound_queue(self, force: bool = False) -> None:
+        if not self.authenticated:
+            return
+        pending_rows = get_pending_inbound_sms(self.line.alias, force=force)
+        if not pending_rows:
+            return
+
+        if force and len(pending_rows) > 1:
+            senders = ", ".join(dict.fromkeys(row[1] for row in pending_rows))
+            self._send_from_contact(
+                None,
+                f"📬 Delivering {len(pending_rows)} queued SMS messages on {self.line.alias} (from: {senders}).",
+            )
+
+        logger.info(f"Attempting delivery of {len(pending_rows)} queued SMS(s) on line '{self.line.alias}'")
+        for stanza_id, sender_node, body, received_at in pending_rows:
+            if mark_contact_subscribed(self.line.alias, sender_node):
+                sender_jid = JID(f"{sender_node}@{self.line.component_domain}")
+                self.send_presence(pfrom=sender_jid, pto=TARGET_USER_JID, ptype='subscribe')
+
+            delay_secs = time.time() - received_at
+            display_body = body
+            if delay_secs > 60:
+                ts_str = time.strftime("%H:%M %d %b", time.localtime(received_at))
+                display_body = f"[Received {ts_str}]\n{body}"
+
+            mark_inbound_attempt(stanza_id)
+            self._send_from_contact(
+                sender_node,
+                display_body,
+                stanza_id=stanza_id,
+                request_receipt=True,
+            )
+
 
     async def _confirm_expiry_worker(self, pending: PendingSMS):
         try:
@@ -454,7 +616,6 @@ class SMSComponentBot(ComponentXMPP):
             pass
 
     def _stage_outbound_sms(self, target: str, raw_body: str) -> None:
-        """Normalises text, checks rate/part limits, stages PendingSMS, and sends confirmation prompt."""
         text = normalise_smart_punctuation(raw_body).strip()
         if not text:
             self._send_from_contact(target, "Error: Message text cannot be empty.")
@@ -504,12 +665,20 @@ class SMSComponentBot(ComponentXMPP):
         )
 
     def handle_message(self, msg):
-        if msg['type'] not in ('chat', 'normal'):
-            return
-
-        # Security: Only allow the configured owner JID to interact with the bridge
         if msg['from'].bare != TARGET_USER_JID:
             logger.warning(f"Ignored unauthorised XMPP message from {msg['from'].bare}")
+            return
+
+        xml = getattr(msg, "xml", None)
+        if xml is not None:
+            received_elem = xml.find(f"{{{RECEIPTS_NS}}}received")
+            if received_elem is not None:
+                acked_id = received_elem.attrib.get("id")
+                if acked_id and ack_inbound_sms(acked_id):
+                    logger.info(f"Confirmed delivery receipt for queued SMS {acked_id} on '{self.line.alias}'")
+                return
+
+        if msg['type'] not in ('chat', 'normal'):
             return
 
         to_jid = msg['to']
@@ -529,7 +698,6 @@ class SMSComponentBot(ComponentXMPP):
 
         lower_body = body.lower()
 
-        # Utility commands sent to the root gateway JID (no localpart)
         if not contact_node:
             if lower_body == "help":
                 self._send_from_contact(
@@ -549,18 +717,19 @@ class SMSComponentBot(ComponentXMPP):
                     None, "📞 Configured Lines:\n" + "\n".join(lines_desc)
                 )
             elif lower_body == "status":
-                if not self.pending_by_number:
+                queued_count = count_queued_sms(self.line.alias)
+                if not self.pending_by_number and queued_count == 0:
                     self._send_from_contact(
                         None,
-                        f"ℹ️ Line {self.line.display_label}: No pending SMS"
-                        " confirmations.",
+                        f"ℹ️ Line {self.line.display_label}: No pending outbound or queued inbound SMS.",
                     )
                 else:
-                    pending_list = ", ".join(self.pending_by_number.keys())
+                    pending_list = ", ".join(self.pending_by_number.keys()) or "none"
                     self._send_from_contact(
                         None,
-                        f"⏳ Pending SMS confirmations on {self.line.alias}:"
-                        f" {pending_list}",
+                        f"⏳ Status on {self.line.alias}:\n"
+                        f"• Outbound confirmations: {pending_list}\n"
+                        f"• Queued inbound SMS awaiting receipt: {queued_count}",
                     )
             elif lower_body == "message" or lower_body.startswith("message "):
                 raw_num, msg_text = parse_message_command(body)
@@ -610,13 +779,11 @@ class SMSComponentBot(ComponentXMPP):
                 )
             return
 
-        # Normalise the contact's localpart (+447... or 07...)
         target, err = normalise_uk_number(contact_node)
         if err or not target:
             self._send_from_contact(contact_node, err or "Invalid UK number.")
             return
 
-        # 1. Check if the user is confirming or cancelling a pending SMS for this contact
         pending = self.pending_by_number.get(target)
         if pending is not None:
             is_expired = (time.monotonic() - pending.created_at) > CONFIRM_TIMEOUT_SECONDS
@@ -651,7 +818,6 @@ class SMSComponentBot(ComponentXMPP):
             else:
                 self._clear_pending_sms(target)
 
-        # 2. Bill protection: normalise smart punctuation, check rate limit & segment cost
         self._stage_outbound_sms(target, body)
 
 async def send_sms(
@@ -682,7 +848,6 @@ async def send_sms(
     try:
         async with bot.http_session.post(AA_API_URL, data=payload, timeout=15) as resp:
             resp_text = (await resp.text()).strip()
-            # AAISP returns HTTP 200 even on API errors, prefixing body with "ERR:"
             if resp.status == 200 and not resp_text.upper().startswith("ERR"):
                 success = True
                 logger.info(f"Outbound SMS dispatched successfully via line '{bot.line.alias}' to {number}")
@@ -751,19 +916,21 @@ async def handle_inbound_sms(request: web.Request) -> web.Response:
 
     if matched_line is not None and matched_line.alias in bots_by_alias:
         target_bot = bots_by_alias[matched_line.alias]
-        # Deliver directly from +447...@sms-<alias>.<SIP_DOMAIN> (Prosody rewrites to +447...@<alias>.<SIP_DOMAIN>)
-        target_bot._send_from_contact(sender_node, message)
+        stanza_id = enqueue_inbound_sms(matched_line.alias, sender_node, message)
+        target_bot.flush_inbound_queue(force=True)
         logger.info(
-            f"Delivered inbound SMS into unified thread (from={sender_node}, line={matched_line.alias})"
+            f"Queued & dispatched inbound SMS (id={stanza_id}, from={sender_node}, line={matched_line.alias})"
         )
     else:
         fallback_bot = bots_by_alias[DEFAULT_LINE.alias]
-        fallback_bot._send_from_contact(
+        stanza_id = enqueue_inbound_sms(
+            DEFAULT_LINE.alias,
             sender_node,
             f"[To unmatched line {recipient}]\n{message}",
         )
+        fallback_bot.flush_inbound_queue(force=True)
         logger.warning(
-            f"Delivered inbound SMS from unmatched recipient {recipient} via fallback line '{DEFAULT_LINE.alias}'"
+            f"Queued & dispatched inbound SMS from unmatched recipient {recipient} via fallback line '{DEFAULT_LINE.alias}'"
         )
 
     return web.Response(text="OK")
@@ -771,7 +938,7 @@ async def handle_inbound_sms(request: web.Request) -> web.Response:
 
 async def main():
     validate_config()
-    init_rate_db()
+    init_db()
 
     bots: dict[str, SMSComponentBot] = {}
     for alias, line in LINES_BY_ALIAS.items():
@@ -781,6 +948,8 @@ async def main():
 
     def shutdown_all():
         for bot in bots.values():
+            if bot._retry_task and not bot._retry_task.done():
+                bot._retry_task.cancel()
             bot.disconnect()
 
     for sig in (signal.SIGTERM, signal.SIGINT):
