@@ -548,46 +548,46 @@ class SMSComponentBot(ComponentXMPP):
         if exc is not None:
             logger.error("Unhandled exception in background SMS task", exc_info=exc)
 
-        def _send_from_contact(
-            self,
-            contact_node: str | None,
-            body: str,
-            stanza_id: str | None = None,
-            request_receipt: bool = False,
-        ):
-            sender_jid = (
-                JID(f"{contact_node}@{self.line.component_domain}")
-                if contact_node
-                else JID(self.line.component_domain)
+    def _send_from_contact(
+        self,
+        contact_node: str | None,
+        body: str,
+        stanza_id: str | None = None,
+        request_receipt: bool = False,
+    ):
+        sender_jid = (
+            JID(f"{contact_node}@{self.line.component_domain}")
+            if contact_node
+            else JID(self.line.component_domain)
+        )
+        if not request_receipt and not stanza_id:
+            self.send_message(
+                mfrom=sender_jid,
+                mto=TARGET_USER_JID,
+                mbody=body,
+                mtype='chat',
             )
-            if not request_receipt and not stanza_id:
-                self.send_message(
-                    mfrom=sender_jid,
-                    mto=TARGET_USER_JID,
-                    mbody=body,
-                    mtype='chat',
-                )
-                return
+            return
 
-            # For queued inbound SMS with stanza_id / XEP-0184 receipt:
-            # Call send_message if mocked in unit tests, otherwise send full XML stanza
-            if not hasattr(self.send_message, "__func__"):
-                self.send_message(
-                    mfrom=sender_jid,
-                    mto=TARGET_USER_JID,
-                    mbody=body,
-                    mtype='chat',
-                )
-                return
+        # For queued inbound SMS with stanza_id / XEP-0184 receipt:
+        # Call send_message if mocked in unit tests, otherwise send full XML stanza
+        if not hasattr(self.send_message, "__func__"):
+            self.send_message(
+                mfrom=sender_jid,
+                mto=TARGET_USER_JID,
+                mbody=body,
+                mtype='chat',
+            )
+            return
 
-            msg = self.make_message(mfrom=sender_jid, mto=TARGET_USER_JID, mbody=body, mtype='chat')
-            if stanza_id:
-                msg['id'] = stanza_id
-            if request_receipt:
-                xml = getattr(msg, "xml", None)
-                if xml is not None and hasattr(xml, "append"):
-                    xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
-            msg.send()
+        msg = self.make_message(mfrom=sender_jid, mto=TARGET_USER_JID, mbody=body, mtype='chat')
+        if stanza_id:
+            msg['id'] = stanza_id
+        if request_receipt:
+            xml = getattr(msg, "xml", None)
+            if xml is not None and hasattr(xml, "append"):
+                xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
+        msg.send()
 
     def flush_inbound_queue(self, force: bool = False) -> None:
         if not getattr(self, "authenticated", True):
