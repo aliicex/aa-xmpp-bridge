@@ -640,25 +640,17 @@ class SMSComponentBot(ComponentXMPP):
                 display_body = f"[Received {ts_str}]\n{body}"
 
             mark_inbound_attempt(stanza_id)
+            subscribed = is_contact_subscribed(self.line.alias, sender_node)
             self._send_from_contact(
                 sender_node,
                 display_body,
                 stanza_id=stanza_id,
-                request_receipt=True,
+                request_receipt=subscribed,
             )
-            # Also send a silent receipt probe from the trusted gateway JID so
-            # unsaved/unknown senders clear automatically in XEP-0184 clients.
-            if hasattr(self.send_message, "__func__"):
-                probe = self.make_message(
-                    mfrom=JID(self.line.component_domain),
-                    mto=TARGET_USER_JID,
-                    mtype='chat',
-                )
-                probe['id'] = f"ack-{stanza_id}"
-                xml = getattr(probe, "xml", None)
-                if xml is not None and hasattr(xml, "append"):
-                    xml.append(ET.Element(f"{{{RECEIPTS_NS}}}request"))
-                probe.send()
+            # XEP-0184 clients suppress receipts to unsubscribed sender JIDs;
+            # clear unsubscribed senders once dispatched to the home server.
+            if not subscribed and hasattr(self.send_message, "__func__"):
+                ack_inbound_sms(stanza_id)
 
 
     async def _confirm_expiry_worker(self, pending: PendingSMS):

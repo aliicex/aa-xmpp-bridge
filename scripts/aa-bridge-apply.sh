@@ -192,31 +192,59 @@ if role == "voice" then
             or err:get_child("recipient-unavailable", stanza_err_ns) ~= nil;
     end
 
-    -- 1. Track outbound Jingle session-initiate IQs and JMI propose messages
+    -- 1. Track outbound Jingle session-initiate IQs and JMI propose/retract messages
     local function track_outbound_call(event)
         local stanza = event.stanza;
-        if not stanza.attr.id or jid.bare(stanza.attr.to) ~= allowed_user then
+        if jid.bare(stanza.attr.to) ~= allowed_user then
             return;
         end
 
+        if stanza.name == "message" then
+            local retract = stanza:get_child("retract", jmi_ns);
+            if retract then
+                local jmi_id = retract.attr.id;
+                local info = (jmi_id and pending_calls[jmi_id]) or (stanza.attr.id and pending_calls[stanza.attr.id]);
+                if info then
+                    pending_calls[jmi_id or ""] = nil;
+                    pending_calls[stanza.attr.id or ""] = nil;
+                    if info.had_offline_error and (os.time() - info.ts) <= 2 then
+                        send_missed_call_alert(info.caller_bare);
+                    end
+                end
+                return;
+            end
+        end
+
+        local jmi_id = nil;
         local is_call_init = false;
         if stanza.name == "iq" and stanza.attr.type == "set" then
             local jingle = stanza:get_child("jingle", jingle_ns);
             if jingle and jingle.attr.action == "session-initiate" then
                 is_call_init = true;
             end
-        elseif stanza.name == "message" and stanza:get_child("propose", jmi_ns) then
-            is_call_init = true;
+        elseif stanza.name == "message" then
+            local propose = stanza:get_child("propose", jmi_ns);
+            if propose then
+                is_call_init = true;
+                jmi_id = propose.attr.id;
+            end
         end
 
-        if is_call_init then
+        if is_call_init and (stanza.attr.id or jmi_id) then
             cleanup_state();
             local caller_bare = jid.bare(stanza.attr.from);
-            pending_calls[stanza.attr.id] = {
+            local info = {
                 caller_bare = caller_bare,
-                ts = os.time()
+                ts = os.time(),
+                had_offline_error = false
             };
-            module:log("debug", "Tracking outbound call stanza %s (%s) from %s", stanza.attr.id, stanza.name, caller_bare);
+            if stanza.attr.id then
+                pending_calls[stanza.attr.id] = info;
+            end
+            if jmi_id then
+                pending_calls[jmi_id] = info;
+            end
+            module:log("debug", "Tracking outbound call stanza %s from %s", tostring(jmi_id or stanza.attr.id), caller_bare);
         end
     end
 
@@ -231,7 +259,7 @@ if role == "voice" then
         end
     end
 
-    -- 2. Intercept error responses when target user has no online Jingle client
+    -- 2. Record offline error responses so immediate retracts trigger a missed-call alert
     local function handle_inbound_error(event)
         local stanza = event.stanza;
         if stanza.attr.type ~= "error" or not stanza.attr.id then
@@ -247,14 +275,7 @@ if role == "voice" then
         end
 
         if is_offline_error(stanza) then
-            local call_id = stanza.attr.id;
-            local caller_bare = call_info.caller_bare;
-            module:add_timer(3, function()
-                if pending_calls[call_id] then
-                    pending_calls[call_id] = nil;
-                    send_missed_call_alert(caller_bare);
-                end
-            end);
+            call_info.had_offline_error = true;
         else
             pending_calls[stanza.attr.id] = nil;
         end
