@@ -970,3 +970,21 @@ def test_on_receipt_stanza_ignores_unauthorized_sender():
 
     bot._on_receipt_stanza(msg)
     assert bot_module.count_queued_sms("personal") == 1
+
+def test_on_error_stanza_resets_attempts_for_retry():
+    bot = make_test_bot(PERSONAL_LINE)
+    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900123", "Bounce test")
+    assert bot_module.mark_inbound_attempt(stanza_id) == 1
+
+    err_msg = bot.make_message(
+        mfrom="owner@test.im",
+        mto="+447700900123@sms-personal.test.im",
+        mtype="error",
+    )
+    err_msg["id"] = stanza_id
+    bot._on_error_stanza(err_msg)
+
+    pending = bot_module.get_pending_inbound_sms("personal", force=True)
+    assert len(pending) == 1
+    assert pending[0][0] == stanza_id
+    assert pending[0][4] == 0

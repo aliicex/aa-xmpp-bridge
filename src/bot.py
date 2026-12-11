@@ -335,19 +335,28 @@ def purge_expired_inbound_sms(line_alias: str) -> int:
         return cursor.rowcount
 
 
-def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[str, str, str, float]]:
+def get_pending_inbound_sms(line_alias: str, force: bool = False) -> list[tuple[str, str, str, float, int]]:
     cutoff = time.time() if force else (time.time() - QUEUE_MIN_RESEND_GAP)
     with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
         rows = conn.execute(
             """
-            SELECT stanza_id, sender_node, body, received_at
+            SELECT stanza_id, sender_node, body, received_at, attempts
             FROM inbound_sms_queue
             WHERE line_alias = ? AND last_attempt_at <= ?
             ORDER BY received_at ASC
             """,
             (line_alias, cutoff),
         ).fetchall()
-    return rows
+    return [(r[0], r[1], r[2], float(r[3]), int(r[4])) for r in rows]
+
+
+def reset_inbound_attempts(stanza_id: str) -> bool:
+    with sqlite3.connect(BRIDGE_DB_PATH, timeout=5) as conn:
+        cur = conn.execute(
+            "UPDATE inbound_sms_queue SET attempts = 0 WHERE stanza_id = ?",
+            (stanza_id,),
+        )
+        return cur.rowcount > 0
 
 
 def mark_inbound_attempt(stanza_id: str) -> int:
@@ -496,6 +505,13 @@ class SMSComponentBot(ComponentXMPP):
                 self._on_receipt_stanza,
             )
         )
+        self.register_handler(
+            Callback(
+                "XMPP Message Error Bounce",
+                MatchXPath(f"{{{getattr(self, 'default_ns', 'jabber:component:accept')}}}message[@type='error']"),
+                self._on_error_stanza,
+            )
+        )
         self.add_event_handler("presence_subscribe", self.handle_presence_subscribe)
         self.add_event_handler("presence_probe", self.handle_presence_probe)
         self.add_event_handler("presence_available", self.handle_presence_available)
@@ -642,7 +658,16 @@ class SMSComponentBot(ComponentXMPP):
             )
 
         logger.info(f"Attempting delivery of {len(pending_rows)} queued SMS(s) on line '{self.line.alias}'")
-        for stanza_id, sender_node, body, received_at in pending_rows:
+        for stanza_id, sender_node, body, received_at, attempts in pending_rows:
+            # XEP-0184 clients suppress receipts for unapproved sender JIDs.
+            # If already dispatched over S2S without an error bounce, clear without duplicating.
+            if attempts >= 1 and hasattr(self.send_message, "__func__"):
+                logger.info(
+                    f"Auto-acknowledging unreceipted SMS {stanza_id} on '{self.line.alias}' after S2S delivery"
+                )
+                ack_inbound_sms(stanza_id)
+                continue
+
             if mark_contact_subscribed(self.line.alias, sender_node):
                 sender_jid = JID(f"{sender_node}@{self.line.component_domain}")
                 self.send_presence(pfrom=sender_jid, pto=TARGET_USER_JID, ptype='subscribe')
@@ -653,20 +678,13 @@ class SMSComponentBot(ComponentXMPP):
                 ts_str = time.strftime("%H:%M %d %b", time.localtime(received_at))
                 display_body = f"[Received {ts_str}]\n{body}"
 
-            attempts = mark_inbound_attempt(stanza_id)
+            mark_inbound_attempt(stanza_id)
             self._send_from_contact(
                 sender_node,
                 display_body,
                 stanza_id=stanza_id,
                 request_receipt=True,
             )
-            # XEP-0184 clients suppress receipts to unapproved sender JIDs;
-            # if already dispatched while online without a receipt, clear after 2nd attempt.
-            if attempts >= 2 and hasattr(self.send_message, "__func__"):
-                logger.info(
-                    f"Auto-acknowledging unreceipted SMS {stanza_id} on '{self.line.alias}' after {attempts} online attempts"
-                )
-                ack_inbound_sms(stanza_id)
 
 
     async def _confirm_expiry_worker(self, pending: PendingSMS):
@@ -730,6 +748,13 @@ class SMSComponentBot(ComponentXMPP):
             f"\"{text}\"\n\n"
             f"Reply y to confirm or n to cancel (expires in {CONFIRM_TIMEOUT_SECONDS}s).",
         )
+
+    def _on_error_stanza(self, msg):
+        stanza_id = str(msg['id'] or '').strip()
+        if stanza_id and reset_inbound_attempts(stanza_id):
+            logger.warning(
+                f"Received S2S error bounce for queued SMS {stanza_id} on '{self.line.alias}'; will retry delivery"
+            )
 
     def _on_receipt_stanza(self, msg):
         if msg['from'].bare != TARGET_USER_JID:
