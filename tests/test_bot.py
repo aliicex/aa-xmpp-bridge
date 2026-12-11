@@ -925,57 +925,57 @@ def test_status_command_includes_queued_inbound_count():
 
 
 def test_gateway_ack_prefix_clears_unknown_sender_queue(isolated_db):
-    stanza_id = bot_mod.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender SMS")
-    assert bot_mod.count_queued_sms("personal") == 1
-    assert bot_mod.ack_inbound_sms(f"ack-{stanza_id}") is True
-    assert bot_mod.count_queued_sms("personal") == 0
+    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender SMS")
+    assert bot_module.count_queued_sms("personal") == 1
+    assert bot_module.ack_inbound_sms(f"ack-{stanza_id}") is True
+    assert bot_module.count_queued_sms("personal") == 0
 
 
 def test_on_receipt_stanza_clears_queued_sms(isolated_db, monkeypatch):
     monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
-    line = bot_mod.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_mod.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
+    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
+    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
-    stanza_id = bot_mod.enqueue_inbound_sms("personal", "+447700900123", "Hello receipt")
-    assert bot_mod.count_queued_sms("personal") == 1
+    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900123", "Hello receipt")
+    assert bot_module.count_queued_sms("personal") == 1
 
     msg = bot.make_message(mfrom="user@example.org/Cheogram", mto="+447700900123@sms-personal.example.org")
-    rec = bot_mod.ET.Element(f"{{{bot_mod.RECEIPTS_NS}}}received")
+    rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = stanza_id
     msg.xml.append(rec)
 
     bot._on_receipt_stanza(msg)
-    assert bot_mod.count_queued_sms("personal") == 0
+    assert bot_module.count_queued_sms("personal") == 0
 
 
 def test_on_receipt_stanza_clears_gateway_ack_probe(isolated_db, monkeypatch):
     monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
-    line = bot_mod.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_mod.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
+    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
+    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
-    stanza_id = bot_mod.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender")
-    assert bot_mod.count_queued_sms("personal") == 1
+    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender")
+    assert bot_module.count_queued_sms("personal") == 1
 
     msg = bot.make_message(mfrom="user@example.org/Cheogram", mto="sms-personal.example.org")
-    rec = bot_mod.ET.Element(f"{{{bot_mod.RECEIPTS_NS}}}received")
+    rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = f"ack-{stanza_id}"
     msg.xml.append(rec)
 
     bot._on_receipt_stanza(msg)
-    assert bot_mod.count_queued_sms("personal") == 0
+    assert bot_module.count_queued_sms("personal") == 0
 
 
 def test_on_receipt_stanza_ignores_unauthorized_sender(isolated_db, monkeypatch):
     monkeypatch.setattr(bot_mod, "TARGET_USER_JID", "user@example.org")
-    line = bot_mod.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_mod.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
+    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
+    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
 
-    stanza_id = bot_mod.enqueue_inbound_sms("personal", "+447700900123", "Protected SMS")
+    stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900123", "Protected SMS")
 
     msg = bot.make_message(mfrom="attacker@evil.example.org/res", mto="+447700900123@sms-personal.example.org")
-    rec = bot_mod.ET.Element(f"{{{bot_mod.RECEIPTS_NS}}}received")
+    rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = stanza_id
     msg.xml.append(rec)
 
     bot._on_receipt_stanza(msg)
-    assert bot_mod.count_queued_sms("personal") == 1
+    assert bot_module.count_queued_sms("personal") == 1
