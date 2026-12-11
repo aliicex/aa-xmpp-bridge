@@ -924,22 +924,19 @@ def test_status_command_includes_queued_inbound_count():
     assert "Queued inbound SMS awaiting receipt: 1" in reply
 
 
-def test_gateway_ack_prefix_clears_unknown_sender_queue(isolated_db):
+def test_gateway_ack_prefix_clears_unknown_sender_queue():
     stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender SMS")
     assert bot_module.count_queued_sms("personal") == 1
     assert bot_module.ack_inbound_sms(f"ack-{stanza_id}") is True
     assert bot_module.count_queued_sms("personal") == 0
 
 
-def test_on_receipt_stanza_clears_queued_sms(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
-    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
-
+def test_on_receipt_stanza_clears_queued_sms():
+    bot = make_test_bot(PERSONAL_LINE)
     stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900123", "Hello receipt")
     assert bot_module.count_queued_sms("personal") == 1
 
-    msg = bot.make_message(mfrom="user@example.org/Cheogram", mto="+447700900123@sms-personal.example.org")
+    msg = bot.make_message(mfrom="owner@test.im/Cheogram", mto="+447700900123@sms-personal.test.im")
     rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = stanza_id
     msg.xml.append(rec)
@@ -948,15 +945,12 @@ def test_on_receipt_stanza_clears_queued_sms(isolated_db, monkeypatch):
     assert bot_module.count_queued_sms("personal") == 0
 
 
-def test_on_receipt_stanza_clears_gateway_ack_probe(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
-    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
-
+def test_on_receipt_stanza_clears_gateway_ack_probe():
+    bot = make_test_bot(PERSONAL_LINE)
     stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900999", "Unknown sender")
     assert bot_module.count_queued_sms("personal") == 1
 
-    msg = bot.make_message(mfrom="user@example.org/Cheogram", mto="sms-personal.example.org")
+    msg = bot.make_message(mfrom="owner@test.im/Cheogram", mto="sms-personal.test.im")
     rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = f"ack-{stanza_id}"
     msg.xml.append(rec)
@@ -965,14 +959,11 @@ def test_on_receipt_stanza_clears_gateway_ack_probe(isolated_db, monkeypatch):
     assert bot_module.count_queued_sms("personal") == 0
 
 
-def test_on_receipt_stanza_ignores_unauthorized_sender(isolated_db, monkeypatch):
-    monkeypatch.setattr(bot_module, "TARGET_USER_JID", "user@example.org")
-    line = bot_module.AALine("personal", "+447700900001", "user1", "pass1")
-    bot = bot_module.SMSComponentBot(line, "secret", "127.0.0.1", 5347)
-
+def test_on_receipt_stanza_ignores_unauthorized_sender():
+    bot = make_test_bot(PERSONAL_LINE)
     stanza_id = bot_module.enqueue_inbound_sms("personal", "+447700900123", "Protected SMS")
 
-    msg = bot.make_message(mfrom="attacker@evil.example.org/res", mto="+447700900123@sms-personal.example.org")
+    msg = bot.make_message(mfrom="attacker@evil.example.org/res", mto="+447700900123@sms-personal.test.im")
     rec = bot_module.ET.Element(f"{{{bot_module.RECEIPTS_NS}}}received")
     rec.attrib["id"] = stanza_id
     msg.xml.append(rec)
