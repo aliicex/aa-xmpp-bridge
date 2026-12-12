@@ -15,6 +15,7 @@ $STD apt-get install -y \
   certbot \
   python3-certbot-dns-cloudflare \
   dnsutils \
+  sqlite3 \
   docker.io \
   curl \
   gnupg \

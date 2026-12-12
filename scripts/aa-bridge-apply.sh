@@ -731,6 +731,22 @@ else
   record_failure "cert:${SIP_DOMAIN}" "TLS certificate missing: $CERT_FILE"
 fi
 
+# Check offline inbound SMS queue depth (alert only on large backlog > 25)
+SMS_DB="/var/lib/sms-xmpp-bridge/bridge.sqlite3"
+if [[ -f "$SMS_DB" ]]; then
+  QUEUED_SMS=$(/opt/aa-xmpp-bridge/.venv/bin/python - "$SMS_DB" <<'PY' 2>/dev/null || echo "-1"
+import sqlite3, sys
+uri = f"file:{sys.argv[1]}?mode=ro"
+with sqlite3.connect(uri, uri=True, timeout=2.0) as conn:
+    print(conn.execute("SELECT COUNT(*) FROM inbound_sms_queue;").fetchone()[0])
+PY
+)
+  if [[ "$QUEUED_SMS" =~ ^[0-9]+$ ]] && (( QUEUED_SMS > 25 )); then
+    record_failure "sms:queue_backlog" "Inbound SMS queue backlog (> 25 messages queued)"
+  fi
+fi
+
+
 # Persist updated failure counts (clears any check that passed this run)
 : > "$COUNT_FILE"
 for k in "${!NEW_COUNTS[@]}"; do
